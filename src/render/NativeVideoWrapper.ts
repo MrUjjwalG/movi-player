@@ -1,14 +1,14 @@
-import { EventEmitter } from "../events/EventEmitter";
+import { EventEmitter } from "../events/EventEmitter.js";
 import {
   PlayerEventMap,
   PlayerState,
   VideoTrack,
   AudioTrack,
   SubtitleTrack,
-} from "../types";
-import { TrackManager } from "../core/TrackManager";
-import { Logger } from "../utils/Logger";
-import { stripKaraokeGhost } from "./sanitizeVttHtml";
+} from "../types.js";
+import { TrackManager } from "../core/TrackManager.js";
+import { Logger } from "../utils/Logger.js";
+import { stripKaraokeGhost } from "./sanitizeVttHtml.js";
 
 const TAG = "NativeVideoWrapper";
 

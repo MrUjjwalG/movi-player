@@ -1,2 +1,2 @@
-export { CanvasRenderer } from "./CanvasRenderer";
-export { AudioRenderer } from "./AudioRenderer";
+export { CanvasRenderer } from "./CanvasRenderer.js";
+export { AudioRenderer } from "./AudioRenderer.js";

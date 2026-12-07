@@ -13,7 +13,7 @@
  * segment playlist, surfaced as split-audio tracks) and TYPE=SUBTITLES groups
  * (segmented WebVTT, concatenated by the caller).
  */
-import { Logger } from "../utils/Logger";
+import { Logger } from "../utils/Logger.js";
 
 const TAG = "HlsFallback";
 

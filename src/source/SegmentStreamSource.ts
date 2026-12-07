@@ -11,9 +11,9 @@
  * maps any byte range to the covering segment(s), fetches them (LRU-cached),
  * and stitches the result.
  */
-import { SourceAdapter } from "./SourceAdapter";
-import { HlsSegment } from "./HlsFallback";
-import { Logger } from "../utils/Logger";
+import { SourceAdapter } from "./SourceAdapter.js";
+import { HlsSegment } from "./HlsFallback.js";
+import { Logger } from "../utils/Logger.js";
 
 const TAG = "SegmentStreamSource";
 

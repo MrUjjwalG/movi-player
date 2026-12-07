@@ -3,13 +3,13 @@
  * Uses AudioContext as the master clock for A/V sync (60Hz smooth playback)
  */
 
-import { Logger } from "../utils/Logger";
+import { Logger } from "../utils/Logger.js";
 import {
   createSignalsmithStretcher,
   loadSignalsmith,
   type SignalsmithStretcher,
-} from "../utils/signalsmith";
-import type { PCMFrame } from "../decode/SoftwareAudioDecoder";
+} from "../utils/signalsmith.js";
+import type { PCMFrame } from "../decode/SoftwareAudioDecoder.js";
 
 const TAG = "AudioRenderer";
 

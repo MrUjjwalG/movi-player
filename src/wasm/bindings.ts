@@ -4,14 +4,14 @@
  * Uses async I/O callbacks instead of WORKERFS.
  */
 
-import type { MoviWasmModule, StreamInfo, PacketInfo } from "./types";
+import type { MoviWasmModule, StreamInfo, PacketInfo } from "./types.js";
 import {
   STREAM_INFO_SIZE,
   STREAM_INFO_OFFSETS,
   PACKET_INFO_SIZE,
   PACKET_INFO_OFFSETS,
-} from "./types";
-import { Logger, LogLevel } from "../utils/Logger";
+} from "./types.js";
+import { Logger, LogLevel } from "../utils/Logger.js";
 
 const TAG = "Bindings";
 

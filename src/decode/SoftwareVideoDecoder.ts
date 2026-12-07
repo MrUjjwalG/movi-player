@@ -1,6 +1,6 @@
-import { WasmBindings } from "../wasm/bindings";
-import { VideoTrack } from "../types";
-import { Logger } from "../utils/Logger";
+import { WasmBindings } from "../wasm/bindings.js";
+import { VideoTrack } from "../types.js";
+import { Logger } from "../utils/Logger.js";
 
 const TAG = "SoftwareVideoDecoder";
 

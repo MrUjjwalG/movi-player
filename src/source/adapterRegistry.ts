@@ -12,7 +12,7 @@
  * property is an explicit per-element override; the registry is global
  * (per document, like customElements.define) and selects by scheme.
  */
-import type { SourceAdapter } from "./SourceAdapter";
+import type { SourceAdapter } from "./SourceAdapter.js";
 
 /** Config handed to a registered factory when a matching-scheme src loads. */
 export interface SourceAdapterFactoryConfig {

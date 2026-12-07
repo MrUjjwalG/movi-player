@@ -3,8 +3,8 @@
  * Uses audio as the master clock when available for smooth 60Hz playback
  */
 
-import { Time } from '../utils/Time';
-import { Logger } from '../utils/Logger';
+import { Time } from '../utils/Time.js';
+import { Logger } from '../utils/Logger.js';
 
 const TAG = 'Clock';
 

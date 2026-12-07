@@ -2,9 +2,9 @@
  * SubtitleDecoder - Decodes subtitle packets using WASM/FFmpeg
  */
 
-import type { SubtitleTrack, SubtitleCue } from '../types';
-import { Logger } from '../utils/Logger';
-import { WasmBindings } from '../wasm/bindings';
+import type { SubtitleTrack, SubtitleCue } from '../types.js';
+import { Logger } from '../utils/Logger.js';
+import { WasmBindings } from '../wasm/bindings.js';
 
 const TAG = 'SubtitleDecoder';
 

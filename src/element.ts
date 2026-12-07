@@ -43,7 +43,7 @@ export type {
   PlaybackQuery,
   DecodeAudioOptions,
   DecodedAudioChunk,
-} from './types';
+} from './types.js';
 
 // Utilities
 export {
@@ -51,84 +51,84 @@ export {
   playerFor,
   type UpgradeOptions,
   type UpgradedVideo,
-} from './upgrade';
-export { Logger, LogLevel } from './utils/Logger';
-export { Time, TIME_BASE } from './utils/Time';
+} from './upgrade.js';
+export { Logger, LogLevel } from './utils/Logger.js';
+export { Time, TIME_BASE } from './utils/Time.js';
 
 // Events
-export { EventEmitter } from './events/EventEmitter';
+export { EventEmitter } from './events/EventEmitter.js';
 
 // WASM bindings (singleton pattern)
-export { WasmBindings, ThumbnailBindings, type DataSource } from './wasm/bindings';
-export { loadWasmModule, loadWasmModuleNew, getWasmModule, isWasmModuleLoaded } from './wasm/FFmpegLoader';
-export type { MoviWasmModule, StreamInfo, PacketInfo } from './wasm/types';
+export { WasmBindings, ThumbnailBindings, type DataSource } from './wasm/bindings.js';
+export { loadWasmModule, loadWasmModuleNew, getWasmModule, isWasmModuleLoaded } from './wasm/FFmpegLoader.js';
+export type { MoviWasmModule, StreamInfo, PacketInfo } from './wasm/types.js';
 
 // Source adapters
-export type { SourceAdapter } from './source/SourceAdapter';
-export { HttpSource, createHttpSource } from './source/HttpSource';
-export { FileSource, createFileSource } from './source/FileSource';
-export { ThumbnailHttpSource, createThumbnailHttpSource } from './source/ThumbnailHttpSource';
-export { EncryptedHttpSource } from './source/EncryptedHttpSource';
-export type { EncryptedSourceConfig } from './source/EncryptedHttpSource';
+export type { SourceAdapter } from './source/SourceAdapter.js';
+export { HttpSource, createHttpSource } from './source/HttpSource.js';
+export { FileSource, createFileSource } from './source/FileSource.js';
+export { ThumbnailHttpSource, createThumbnailHttpSource } from './source/ThumbnailHttpSource.js';
+export { EncryptedHttpSource } from './source/EncryptedHttpSource.js';
+export type { EncryptedSourceConfig } from './source/EncryptedHttpSource.js';
 export {
   registerSourceAdapter,
   unregisterSourceAdapter,
   getRegisteredSchemes,
-} from './source/adapterRegistry';
+} from './source/adapterRegistry.js';
 export type {
   SourceAdapterFactory,
   SourceAdapterFactoryConfig,
-} from './source/adapterRegistry';
-export { generateFingerprint } from './utils/Fingerprint';
+} from './source/adapterRegistry.js';
+export { generateFingerprint } from './utils/Fingerprint.js';
 
 // Cache
-export { LRUCache } from './cache/LRUCache';
+export { LRUCache } from './cache/LRUCache.js';
 
 // Demuxer
-export { Demuxer } from './demux/Demuxer';
+export { Demuxer } from './demux/Demuxer.js';
 
 // Decoders
-export { MoviVideoDecoder } from './decode/VideoDecoder';
-export { MoviAudioDecoder } from './decode/AudioDecoder';
-export { SubtitleDecoder } from './decode/SubtitleDecoder';
+export { MoviVideoDecoder } from './decode/VideoDecoder.js';
+export { MoviAudioDecoder } from './decode/AudioDecoder.js';
+export { SubtitleDecoder } from './decode/SubtitleDecoder.js';
 
 // Renderers
-export { CanvasRenderer } from './render/CanvasRenderer';
-export { AudioRenderer } from './render/AudioRenderer';
+export { CanvasRenderer } from './render/CanvasRenderer.js';
+export { AudioRenderer } from './render/AudioRenderer.js';
 
 // Core components
-export { TrackManager } from './core/TrackManager';
-export { Clock } from './core/Clock';
-export { PlayerStateManager } from './core/PlayerState';
-export { PlaybackController } from './core/PlaybackController';
+export { TrackManager } from './core/TrackManager.js';
+export { Clock } from './core/Clock.js';
+export { PlayerStateManager } from './core/PlayerState.js';
+export { PlaybackController } from './core/PlaybackController.js';
 
 // Player
-export { MoviPlayer } from './core/MoviPlayer';
+export { MoviPlayer } from './core/MoviPlayer.js';
 
 // Main export: MoviElement (custom HTML element)
-export { MoviElement } from './render/MoviElement';
+export { MoviElement } from './render/MoviElement.js';
 // Host-supplied bar buttons / context-menu rows — see MoviElement.addControl.
-export type { MoviControlSpec, MoviControlItem, MoviDividerSpec } from './render/MoviElement';
+export type { MoviControlSpec, MoviControlItem, MoviDividerSpec } from './render/MoviElement.js';
 // One entry in the queue — see MoviElement.playlist.
-export type { MoviPlaylistItem } from './render/MoviElement';
-import type { MoviElement as MoviElementType } from './render/MoviElement';
+export type { MoviPlaylistItem } from './render/MoviElement.js';
+import type { MoviElement as MoviElementType } from './render/MoviElement.js';
 
 // Package version, baked in at build time. `import { VERSION } from
 // "movi-player/element"`, or read MoviElement.version / element.version.
-export { VERSION } from './version';
+export { VERSION } from './version.js';
 
 // Which bundle this is — "slim" (separate movi.wasm) or "full" (embedded).
 // Separate from VERSION, which is identical across both. Also readable as
 // MoviElement.build / element.build.
-export { BUILD } from './build-flags';
+export { BUILD } from './build-flags.js';
 
 // QoE analytics — versioned event stream + pluggable sinks.
 export {
   QoECollector,
   beaconSink,
   QOE_SCHEMA_VERSION,
-} from './utils/QoE';
-export type { QoEEvent, QoESink, QoESession } from './utils/QoE';
+} from './utils/QoE.js';
+export type { QoEEvent, QoESink, QoESession } from './utils/QoE.js';
 
 /**
  * The documented `<movi-player>` attribute surface. Kept as a flat string/

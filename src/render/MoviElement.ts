@@ -10,9 +10,9 @@
  * - volume, playbackRate, currentTime, duration, paused, ended
  */
 
-import { MoviPlayer } from "../core/MoviPlayer";
-import { NativeVideoWrapper } from "./NativeVideoWrapper";
-import { loadingIndicatorMarkup, loadingIndicatorStyles } from "./LoadingIndicator";
+import { MoviPlayer } from "../core/MoviPlayer.js";
+import { NativeVideoWrapper } from "./NativeVideoWrapper.js";
+import { loadingIndicatorMarkup, loadingIndicatorStyles } from "./LoadingIndicator.js";
 import type {
   SourceConfig,
   RendererType,
@@ -28,26 +28,26 @@ import type {
   SubtitleCue,
   DecodeAudioOptions,
   DecodedAudioChunk,
-} from "../types";
-import { Logger, LogLevel } from "../utils/Logger";
-import type { StoryboardSpec, StoryboardTile } from "../utils/Storyboard";
-import type { SourceAdapter } from "../source/SourceAdapter";
-import { HttpSource } from "../source/HttpSource";
-import { WasmBindings } from "../wasm/bindings";
-import { isOpenableScheme } from "../source/adapterRegistry";
+} from "../types.js";
+import { Logger, LogLevel } from "../utils/Logger.js";
+import type { StoryboardSpec, StoryboardTile } from "../utils/Storyboard.js";
+import type { SourceAdapter } from "../source/SourceAdapter.js";
+import { HttpSource } from "../source/HttpSource.js";
+import { WasmBindings } from "../wasm/bindings.js";
+import { isOpenableScheme } from "../source/adapterRegistry.js";
 
-import { SettingsStorage } from "../utils/SettingsStorage";
-import { QoECollector, beaconSink, type QoESink, type QoESession } from "../utils/QoE";
-import { VERSION } from "../version";
-import { IS_SLIM, BUILD } from "../build-flags";
-import { setWasmUrl } from "../wasm/FFmpegLoader";
-import { probeLinkBandwidth } from "../utils/bandwidthProbe";
-import { childAbort } from "../utils/abort";
+import { SettingsStorage } from "../utils/SettingsStorage.js";
+import { QoECollector, beaconSink, type QoESink, type QoESession } from "../utils/QoE.js";
+import { VERSION } from "../version.js";
+import { IS_SLIM, BUILD } from "../build-flags.js";
+import { setWasmUrl } from "../wasm/FFmpegLoader.js";
+import { probeLinkBandwidth } from "../utils/bandwidthProbe.js";
+import { childAbort } from "../utils/abort.js";
 import {
   linkSeedBps,
   loadPersistedLinkBps,
   persistLinkBps,
-} from "../utils/LinkRate";
+} from "../utils/LinkRate.js";
 // Static, though it is used once and only on an encrypted source. It was a
 // dynamic import, and a dynamic import that saves nothing is worse than a
 // static one: the module is re-exported from the public API (src/element.ts and
@@ -56,7 +56,7 @@ import {
 // split off to. All the `await import()` bought was a rollup warning on every
 // one of the ten bundles, and a promise in front of sixty lines of navigator
 // reads.
-import { generateFingerprint } from "../utils/Fingerprint";
+import { generateFingerprint } from "../utils/Fingerprint.js";
 
 const TAG = "MoviElement";
 

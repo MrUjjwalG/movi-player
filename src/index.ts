@@ -11,4 +11,4 @@
  */
 
 // Export everything from element module (includes player and demuxer)
-export * from './element';
+export * from './element.js';

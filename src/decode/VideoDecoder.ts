@@ -2,12 +2,12 @@
  * VideoDecoder - WebCodecs-based video decoder
  */
 
-import type { VideoTrack, VideoDecoderConfig } from "../types";
-import { Logger } from "../utils/Logger";
-import { SoftwareVideoDecoder } from "./SoftwareVideoDecoder";
-import { WasmBindings } from "../wasm/bindings";
+import type { VideoTrack, VideoDecoderConfig } from "../types.js";
+import { Logger } from "../utils/Logger.js";
+import { SoftwareVideoDecoder } from "./SoftwareVideoDecoder.js";
+import { WasmBindings } from "../wasm/bindings.js";
 
-import { CodecParser } from "./CodecParser";
+import { CodecParser } from "./CodecParser.js";
 
 const TAG = "VideoDecoder";
 

@@ -2,15 +2,15 @@
  * PlaybackController - Orchestrates demuxing, decoding, and rendering
  */
 
-import type { Packet } from '../types';
-import { Demuxer } from '../demux';
-import { MoviVideoDecoder } from '../decode/VideoDecoder';
-import { MoviAudioDecoder } from '../decode/AudioDecoder';
-import { CanvasRenderer } from '../render/CanvasRenderer';
-import { AudioRenderer } from '../render/AudioRenderer';
-import { Clock } from './Clock';
-import { TrackManager } from './TrackManager';
-import { Logger } from '../utils/Logger';
+import type { Packet } from '../types.js';
+import { Demuxer } from '../demux/index.js';
+import { MoviVideoDecoder } from '../decode/VideoDecoder.js';
+import { MoviAudioDecoder } from '../decode/AudioDecoder.js';
+import { CanvasRenderer } from '../render/CanvasRenderer.js';
+import { AudioRenderer } from '../render/AudioRenderer.js';
+import { Clock } from './Clock.js';
+import { TrackManager } from './TrackManager.js';
+import { Logger } from '../utils/Logger.js';
 
 const TAG = 'PlaybackController';
 

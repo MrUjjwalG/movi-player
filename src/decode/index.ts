@@ -1,2 +1,2 @@
-export { MoviVideoDecoder } from './VideoDecoder';
-export { MoviAudioDecoder } from './AudioDecoder';
+export { MoviVideoDecoder } from './VideoDecoder.js';
+export { MoviAudioDecoder } from './AudioDecoder.js';

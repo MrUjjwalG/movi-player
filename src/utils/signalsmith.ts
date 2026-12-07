@@ -10,9 +10,9 @@
  * incoming chunk on the JS side, run process() on demand, present the
  * exact-frame output as `frameCount`.
  */
-import { Logger } from "./Logger";
-import { loadWasmModule } from "../wasm/FFmpegLoader";
-import type { MoviWasmModule } from "../wasm/types";
+import { Logger } from "./Logger.js";
+import { loadWasmModule } from "../wasm/FFmpegLoader.js";
+import type { MoviWasmModule } from "../wasm/types.js";
 
 const TAG = "Signalsmith";
 
