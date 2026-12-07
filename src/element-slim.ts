@@ -19,4 +19,4 @@
  * `movi-slim.wasm` next to it. Everything they write against `<movi-player>`
  * stays identical.
  */
-export * from "./element";
+export * from "./element.js";

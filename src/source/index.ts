@@ -1,28 +1,28 @@
-export type { SourceAdapter, SourceFactory } from './SourceAdapter';
-export { HttpSource, createHttpSource } from './HttpSource';
-export { FileSource, createFileSource } from './FileSource';
-export { ThumbnailHttpSource, createThumbnailHttpSource } from './ThumbnailHttpSource';
-export { EncryptedHttpSource } from './EncryptedHttpSource';
-export type { EncryptedSourceConfig } from './EncryptedHttpSource';
-export { analyzeDashFallback } from './DashFallback';
-export type { DashFallbackPlan } from './DashFallback';
-export { analyzeHlsFallback, buildVttFromSegments, loadHlsVariant } from './HlsFallback';
+export type { SourceAdapter, SourceFactory } from './SourceAdapter.js';
+export { HttpSource, createHttpSource } from './HttpSource.js';
+export { FileSource, createFileSource } from './FileSource.js';
+export { ThumbnailHttpSource, createThumbnailHttpSource } from './ThumbnailHttpSource.js';
+export { EncryptedHttpSource } from './EncryptedHttpSource.js';
+export type { EncryptedSourceConfig } from './EncryptedHttpSource.js';
+export { analyzeDashFallback } from './DashFallback.js';
+export type { DashFallbackPlan } from './DashFallback.js';
+export { analyzeHlsFallback, buildVttFromSegments, loadHlsVariant } from './HlsFallback.js';
 export type {
   HlsFallbackPlan,
   HlsSegment,
   HlsAudioRendition,
   HlsSubtitleRendition,
-} from './HlsFallback';
-export { SegmentStreamSource } from './SegmentStreamSource';
-export { generateFingerprint } from '../utils/Fingerprint';
+} from './HlsFallback.js';
+export { SegmentStreamSource } from './SegmentStreamSource.js';
+export { generateFingerprint } from '../utils/Fingerprint.js';
 export {
   registerSourceAdapter,
   unregisterSourceAdapter,
   getRegisteredSchemes,
   getSourceAdapterFactory,
   isOpenableScheme,
-} from './adapterRegistry';
+} from './adapterRegistry.js';
 export type {
   SourceAdapterFactory,
   SourceAdapterFactoryConfig,
-} from './adapterRegistry';
+} from './adapterRegistry.js';

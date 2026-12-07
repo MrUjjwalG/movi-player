@@ -1,5 +1,5 @@
-export { MoviPlayer } from './MoviPlayer';
-export { TrackManager } from './TrackManager';
-export { Clock } from './Clock';
-export { PlayerStateManager } from './PlayerState';
-export { PlaybackController } from './PlaybackController';
+export { MoviPlayer } from './MoviPlayer.js';
+export { TrackManager } from './TrackManager.js';
+export { Clock } from './Clock.js';
+export { PlayerStateManager } from './PlayerState.js';
+export { PlaybackController } from './PlaybackController.js';

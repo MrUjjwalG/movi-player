@@ -1,6 +1,6 @@
 import Hls from "hls.js";
-import { EventEmitter } from "../events/EventEmitter";
-import { stripKaraokeGhost } from "./sanitizeVttHtml";
+import { EventEmitter } from "../events/EventEmitter.js";
+import { stripKaraokeGhost } from "./sanitizeVttHtml.js";
 import {
   PlayerEventMap,
   PlayerState,
@@ -9,10 +9,10 @@ import {
   VideoTrack,
   AudioTrack,
   SubtitleTrack,
-} from "../types";
-import { CanvasRenderer } from "./CanvasRenderer";
-import { TrackManager } from "../core/TrackManager";
-import { Logger } from "../utils/Logger";
+} from "../types.js";
+import { CanvasRenderer } from "./CanvasRenderer.js";
+import { TrackManager } from "../core/TrackManager.js";
+import { Logger } from "../utils/Logger.js";
 
 const TAG = "HLSPlayerWrapper";
 

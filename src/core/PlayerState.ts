@@ -2,9 +2,9 @@
  * PlayerState - State machine for player
  */
 
-import type { PlayerState } from '../types';
-import { EventEmitter } from '../events/EventEmitter';
-import { Logger } from '../utils/Logger';
+import type { PlayerState } from '../types.js';
+import { EventEmitter } from '../events/EventEmitter.js';
+import { Logger } from '../utils/Logger.js';
 
 const TAG = 'PlayerState';
 

@@ -5,10 +5,10 @@
  * - Non-Chromium: Shader-based PQ tone mapping
  */
 
-import { CodecParser } from "../decode/CodecParser";
-import { MoviVideoDecoder } from "../decode/VideoDecoder";
-import { Logger } from "./Logger";
-import type { VRView } from "../render/CanvasRenderer";
+import { CodecParser } from "../decode/CodecParser.js";
+import { MoviVideoDecoder } from "../decode/VideoDecoder.js";
+import { Logger } from "./Logger.js";
+import type { VRView } from "../render/CanvasRenderer.js";
 
 const TAG = "ThumbnailRenderer";
 

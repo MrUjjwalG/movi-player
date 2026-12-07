@@ -3,9 +3,9 @@
  * Uses a frame queue and presentation loop for smooth 60Hz playback
  */
 
-import { Logger } from "../utils/Logger";
-import type { SubtitleCue } from "../types";
-import { KARAOKE_GHOST_DELIM } from "./sanitizeVttHtml";
+import { Logger } from "../utils/Logger.js";
+import type { SubtitleCue } from "../types.js";
+import { KARAOKE_GHOST_DELIM } from "./sanitizeVttHtml.js";
 
 const TAG = "CanvasRenderer";
 

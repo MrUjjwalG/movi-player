@@ -29,8 +29,8 @@
  * ciphertext).
  */
 
-import { HttpSource } from "./HttpSource";
-import { Logger } from "../utils/Logger";
+import { HttpSource } from "./HttpSource.js";
+import { Logger } from "../utils/Logger.js";
 
 const TAG = "EncryptedSource";
 

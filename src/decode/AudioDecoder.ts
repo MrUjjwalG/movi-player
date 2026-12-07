@@ -1,7 +1,7 @@
-import type { AudioTrack } from "../types";
-import { Logger } from "../utils/Logger";
-import { SoftwareAudioDecoder, type PCMFrame } from "./SoftwareAudioDecoder";
-import { WasmBindings } from "../wasm/bindings";
+import type { AudioTrack } from "../types.js";
+import { Logger } from "../utils/Logger.js";
+import { SoftwareAudioDecoder, type PCMFrame } from "./SoftwareAudioDecoder.js";
+import { WasmBindings } from "../wasm/bindings.js";
 
 const TAG = "AudioDecoder";
 

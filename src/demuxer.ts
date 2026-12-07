@@ -38,52 +38,52 @@ export type {
   DecodedAudioFrame,
   PlayerState,
   PlayerEventMap,
-} from "./types";
+} from "./types.js";
 
 // Utilities
-export { Logger, LogLevel } from "./utils/Logger";
-export { Time, TIME_BASE } from "./utils/Time";
+export { Logger, LogLevel } from "./utils/Logger.js";
+export { Time, TIME_BASE } from "./utils/Time.js";
 export {
   ThumbnailRenderer,
   type ThumbnailRenderOptions,
-} from "./utils/ThumbnailRenderer";
+} from "./utils/ThumbnailRenderer.js";
 
 // Events
-export { EventEmitter } from "./events/EventEmitter";
+export { EventEmitter } from "./events/EventEmitter.js";
 
 // WASM bindings (singleton pattern)
 export {
   WasmBindings,
   ThumbnailBindings,
   type DataSource,
-} from "./wasm/bindings";
+} from "./wasm/bindings.js";
 export {
   loadWasmModule,
   loadWasmModuleNew,
   getWasmModule,
   isWasmModuleLoaded,
-} from "./wasm/FFmpegLoader";
-export type { MoviWasmModule, StreamInfo, PacketInfo } from "./wasm/types";
+} from "./wasm/FFmpegLoader.js";
+export type { MoviWasmModule, StreamInfo, PacketInfo } from "./wasm/types.js";
 
 // Source adapters (required for Demuxer)
-export type { SourceAdapter } from "./source/SourceAdapter";
-export { HttpSource, createHttpSource } from "./source/HttpSource";
-export { FileSource, createFileSource } from "./source/FileSource";
+export type { SourceAdapter } from "./source/SourceAdapter.js";
+export { HttpSource, createHttpSource } from "./source/HttpSource.js";
+export { FileSource, createFileSource } from "./source/FileSource.js";
 export {
   ThumbnailHttpSource,
   createThumbnailHttpSource,
-} from "./source/ThumbnailHttpSource";
+} from "./source/ThumbnailHttpSource.js";
 
 // Decoders
-export { MoviVideoDecoder } from "./decode/VideoDecoder";
-export { MoviAudioDecoder } from "./decode/AudioDecoder";
-export { SubtitleDecoder } from "./decode/SubtitleDecoder";
-export { SoftwareVideoDecoder } from "./decode/SoftwareVideoDecoder";
-export { SoftwareAudioDecoder } from "./decode/SoftwareAudioDecoder";
-export { CodecParser } from "./decode/CodecParser";
+export { MoviVideoDecoder } from "./decode/VideoDecoder.js";
+export { MoviAudioDecoder } from "./decode/AudioDecoder.js";
+export { SubtitleDecoder } from "./decode/SubtitleDecoder.js";
+export { SoftwareVideoDecoder } from "./decode/SoftwareVideoDecoder.js";
+export { SoftwareAudioDecoder } from "./decode/SoftwareAudioDecoder.js";
+export { CodecParser } from "./decode/CodecParser.js";
 
 // Cache (useful for advanced usage)
-export { LRUCache } from "./cache/LRUCache";
+export { LRUCache } from "./cache/LRUCache.js";
 
 // Main export: Demuxer
-export { Demuxer } from "./demux/Demuxer";
+export { Demuxer } from "./demux/Demuxer.js";

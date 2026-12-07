@@ -6,7 +6,7 @@
 
 //hvc1.4.10.H153.8.9d
 
-import type { SourceAdapter } from "../source/SourceAdapter";
+import type { SourceAdapter } from "../source/SourceAdapter.js";
 import type {
   Track,
   VideoTrack,
@@ -14,7 +14,7 @@ import type {
   SubtitleTrack,
   MediaInfo,
   Packet,
-} from "../types";
+} from "../types.js";
 import {
   WasmBindings,
   ThumbnailBindings,
@@ -25,9 +25,9 @@ import {
   type MoviWasmModule,
   type StreamInfo,
   type DataSource,
-} from "../wasm";
-import { CodecParser } from "../decode/CodecParser";
-import { Logger } from "../utils/Logger";
+} from "../wasm/index.js";
+import { CodecParser } from "../decode/CodecParser.js";
+import { Logger } from "../utils/Logger.js";
 
 const TAG = "Demuxer";
 

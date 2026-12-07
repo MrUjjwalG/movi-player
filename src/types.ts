@@ -123,7 +123,7 @@ export interface AudioSourceEntry {
    * a concatenated segment stream). Opened directly instead of `url` when set;
    * `url` still serves as the display/cache key.
    */
-  adapter?: import("./source/SourceAdapter").SourceAdapter;
+  adapter?: import("./source/SourceAdapter.js").SourceAdapter;
 }
 
 /** External subtitle source (VTT/SRT) with language metadata */
@@ -154,7 +154,7 @@ export interface PlayerConfig {
    * channel, IndexedDB, encrypted blob, etc.) without writing a SourceConfig
    * branch. The adapter's `getSize()` and `read()` are called directly.
    */
-  sourceAdapter?: import("./source/SourceAdapter").SourceAdapter;
+  sourceAdapter?: import("./source/SourceAdapter.js").SourceAdapter;
   /**
    * Skip the MSE stream engines (Shaka / hls.js / dash.js) for a DASH source
    * and play its single-file Representation through the FFmpeg-WASM demuxer

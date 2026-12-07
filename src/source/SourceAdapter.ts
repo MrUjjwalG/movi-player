@@ -67,4 +67,4 @@ export interface SourceAdapter {
  */
 export type SourceFactory = (config: SourceConfig) => Promise<SourceAdapter>;
 
-import type { SourceConfig } from '../types';
+import type { SourceConfig } from '../types.js';

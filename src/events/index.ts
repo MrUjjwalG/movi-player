@@ -1,1 +1,1 @@
-export { EventEmitter } from './EventEmitter';
+export { EventEmitter } from './EventEmitter.js';

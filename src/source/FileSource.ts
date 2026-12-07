@@ -5,9 +5,9 @@
  * using an LRU cache. Chunks are preloaded sequentially to fill the cache.
  */
 
-import type { SourceAdapter } from "./SourceAdapter";
-import { LRUCache } from "../cache/LRUCache";
-import { Logger } from "../utils/Logger";
+import type { SourceAdapter } from "./SourceAdapter.js";
+import { LRUCache } from "../cache/LRUCache.js";
+import { Logger } from "../utils/Logger.js";
 
 const TAG = "FileSource";
 

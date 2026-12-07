@@ -2,9 +2,9 @@
  * FFmpegLoader - Async loader for WASM module
  */
 
-import type { MoviWasmModule } from './types';
-import { Logger } from '../utils/Logger';
-import { IS_SLIM } from '../build-flags';
+import type { MoviWasmModule } from './types.js';
+import { Logger } from '../utils/Logger.js';
+import { IS_SLIM } from '../build-flags.js';
 // Static import of the generated module (bundled into index.js)
 // @ts-ignore - movi.js is Emscripten-generated, no types available
 // eslint-disable-next-line @typescript-eslint/no-explicit-any

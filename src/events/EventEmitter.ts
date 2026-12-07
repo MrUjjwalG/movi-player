@@ -2,7 +2,7 @@
  * EventEmitter - Type-safe event emitter for player events
  */
 
-import { Logger } from '../utils/Logger';
+import { Logger } from '../utils/Logger.js';
 
 const TAG = 'EventEmitter';
 

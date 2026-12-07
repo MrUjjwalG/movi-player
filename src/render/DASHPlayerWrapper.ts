@@ -1,6 +1,6 @@
 import { MediaPlayer } from "dashjs";
 import type { MediaPlayerClass, Representation, Thumbnail } from "dashjs";
-import { EventEmitter } from "../events/EventEmitter";
+import { EventEmitter } from "../events/EventEmitter.js";
 import {
   PlayerEventMap,
   PlayerState,
@@ -9,12 +9,12 @@ import {
   VideoTrack,
   AudioTrack,
   SubtitleTrack,
-} from "../types";
-import { CanvasRenderer } from "./CanvasRenderer";
-import { TrackManager } from "../core/TrackManager";
-import { Logger } from "../utils/Logger";
-import { sanitizeVttHtml } from "./sanitizeVttHtml";
-import { loadPersistedLinkBps, raiseLinkBps } from "../utils/LinkRate";
+} from "../types.js";
+import { CanvasRenderer } from "./CanvasRenderer.js";
+import { TrackManager } from "../core/TrackManager.js";
+import { Logger } from "../utils/Logger.js";
+import { sanitizeVttHtml } from "./sanitizeVttHtml.js";
+import { loadPersistedLinkBps, raiseLinkBps } from "../utils/LinkRate.js";
 
 const TAG = "DASHPlayerWrapper";
 

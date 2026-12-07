@@ -26,7 +26,7 @@
  * SegmentList), so Shaka's failure was for a reason this fallback can't help.
  */
 
-import { Logger } from "../utils/Logger";
+import { Logger } from "../utils/Logger.js";
 
 const TAG = "DashFallback";
 

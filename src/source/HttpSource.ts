@@ -5,8 +5,8 @@
  * Atomics for thread-safe concurrent access.
  */
 
-import type { SourceAdapter } from "./SourceAdapter";
-import { Logger } from "../utils/Logger";
+import type { SourceAdapter } from "./SourceAdapter.js";
+import { Logger } from "../utils/Logger.js";
 
 const TAG = "HttpSource";
 

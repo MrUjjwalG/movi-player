@@ -2,9 +2,9 @@
  * TrackManager - Manages multi-track selection and switching
  */
 
-import type { Track, VideoTrack, AudioTrack, SubtitleTrack } from '../types';
-import { EventEmitter } from '../events/EventEmitter';
-import { Logger } from '../utils/Logger';
+import type { Track, VideoTrack, AudioTrack, SubtitleTrack } from '../types.js';
+import { EventEmitter } from '../events/EventEmitter.js';
+import { Logger } from '../utils/Logger.js';
 
 const TAG = 'TrackManager';
 

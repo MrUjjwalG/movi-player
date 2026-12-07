@@ -6,9 +6,9 @@
  * are served from the buffer until a new seek is needed.
  */
 
-import type { SourceAdapter } from "./SourceAdapter";
-import { Logger } from "../utils/Logger";
-import { childAbort } from "../utils/abort";
+import type { SourceAdapter } from "./SourceAdapter.js";
+import { Logger } from "../utils/Logger.js";
+import { childAbort } from "../utils/abort.js";
 
 const TAG = "ThumbnailHttpSource";
 

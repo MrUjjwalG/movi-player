@@ -22,8 +22,8 @@ import type {
   PlaybackQuery,
   DecodeAudioOptions,
   DecodedAudioChunk,
-} from "../types";
-import { EventEmitter } from "../events/EventEmitter";
+} from "../types.js";
+import { EventEmitter } from "../events/EventEmitter.js";
 import {
   HttpSource,
   FileSource,
@@ -37,37 +37,37 @@ import {
   getSourceAdapterFactory,
   type SourceAdapter,
   type HlsSubtitleRendition,
-} from "../source";
-import { LRUCache } from "../cache";
-import { Demuxer } from "../demux";
-import { TrackManager } from "./TrackManager";
-import { Clock } from "./Clock";
-import { PlayerStateManager } from "./PlayerState";
-import { loadPersistedLinkBps, lowerLinkBps, raiseLinkBps } from "../utils/LinkRate";
-import { Logger, LogLevel } from "../utils/Logger";
+} from "../source/index.js";
+import { LRUCache } from "../cache/index.js";
+import { Demuxer } from "../demux/index.js";
+import { TrackManager } from "./TrackManager.js";
+import { Clock } from "./Clock.js";
+import { PlayerStateManager } from "./PlayerState.js";
+import { loadPersistedLinkBps, lowerLinkBps, raiseLinkBps } from "../utils/LinkRate.js";
+import { Logger, LogLevel } from "../utils/Logger.js";
 import {
   Storyboard,
   type StoryboardSpec,
   type StoryboardTile,
-} from "../utils/Storyboard";
-import { probeLinkBandwidth } from "../utils/bandwidthProbe";
-import { MoviVideoDecoder } from "../decode/VideoDecoder";
-import { MoviAudioDecoder } from "../decode/AudioDecoder";
-import { CodecParser } from "../decode/CodecParser";
-import { SubtitleDecoder } from "../decode/SubtitleDecoder";
+} from "../utils/Storyboard.js";
+import { probeLinkBandwidth } from "../utils/bandwidthProbe.js";
+import { MoviVideoDecoder } from "../decode/VideoDecoder.js";
+import { MoviAudioDecoder } from "../decode/AudioDecoder.js";
+import { CodecParser } from "../decode/CodecParser.js";
+import { SubtitleDecoder } from "../decode/SubtitleDecoder.js";
 import {
   CanvasRenderer,
   type VRView,
   type RenderSource,
-} from "../render/CanvasRenderer";
-import { AudioRenderer } from "../render/AudioRenderer";
-import { updateAllBindingsLogLevel, ThumbnailBindings, WasmBindings } from "../wasm/bindings";
-import { loadWasmModuleNew, resetWasmModule } from "../wasm/FFmpegLoader";
-import { ShakaPlayerWrapper } from "../render/ShakaPlayerWrapper";
-import { HLSPlayerWrapper } from "../render/HLSPlayerWrapper";
-import { DASHPlayerWrapper } from "../render/DASHPlayerWrapper";
-import { ThumbnailRenderer } from "../utils/ThumbnailRenderer";
-import { childAbort } from "../utils/abort";
+} from "../render/CanvasRenderer.js";
+import { AudioRenderer } from "../render/AudioRenderer.js";
+import { updateAllBindingsLogLevel, ThumbnailBindings, WasmBindings } from "../wasm/bindings.js";
+import { loadWasmModuleNew, resetWasmModule } from "../wasm/FFmpegLoader.js";
+import { ShakaPlayerWrapper } from "../render/ShakaPlayerWrapper.js";
+import { HLSPlayerWrapper } from "../render/HLSPlayerWrapper.js";
+import { DASHPlayerWrapper } from "../render/DASHPlayerWrapper.js";
+import { ThumbnailRenderer } from "../utils/ThumbnailRenderer.js";
+import { childAbort } from "../utils/abort.js";
 
 // Any of the three adaptive-streaming engines (Shaka primary; hls.js / dash.js
 // as fallbacks). They share the same surface; the Shaka-only extras (isLive,
