@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- **Live channels served as one endless `.ts` play.** An IPTV panel serves a channel at `/live/<id>.ts` as a single `200` with no `Content-Length` that never ends, and it did not open: the size check found no length and gave up ("Content-Length missing"). A whole-file `200` with no length is now taken for a stream with no end and played as it arrives, in a 32MB sliding window (about a minute of an SD channel) with LIVE in place of the timeline. Each read hands FFmpeg what has arrived rather than waiting for a full 512KB, which on an SD channel is close to three seconds of picture. Nothing is sought in it: the seeks the player makes for itself (the realignment on first play, the stuck-playback nudge) carry on from the read and start on the next keyframe, where FFmpeg's bisection of a file with no size failed with `error -1` and stopped playback. When the timestamps start again somewhere else mid-stream, as they do when the encoder behind a channel restarts, the player starts again on the new timeline at the next keyframe, where it held the picture until the clock caught up: for as long as the jump, a minute or more. A stream that ends, or sends nothing for 15 seconds, has dropped, and the player says so with an `error` at once instead of buffering for ever, so the page can open the channel again. It is the way to play the channels a browser cannot: a channel captured off the air comes as MPEG-2 video and MP2 audio, which no browser decodes and hls.js plays as sound over a black picture, and here the built-in software decoders carry both.
+
+### Fixed
+- **The sliding window of a source without Range support slides.** It kept the bytes of the last 64 reads, and FFmpeg reads 512KB at a time, so on a window of 32MB or less the stream's first read stayed in it until the window was full, and the window could not move: playback stopped there. A read now counts only until half a window has been read after it. The reads served from the head cache count as reads too, so the head is let go once it has been played.
+- **`currentTime` advances on a source whose duration is not known.** The clock was given `startTime + 0` as its end and held every position at the start.
+
 ## [0.4.2] - 2026-10-03
 
 ### Added

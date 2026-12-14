@@ -14,6 +14,10 @@ const TAG = "HttpSource";
 const MIN_BUFFER_SIZE = 2 * 1024 * 1024; // 2MB minimum
 const DEFAULT_MAX_BUFFER_SIZE_MB = 250; // ~250MB cap (YouTube-like: Chrome gives ~150-300MB per tab for video)
 const BUFFER_PERCENTAGE = 0.08; // 8% of file size — covers ~60-90s of content for large files
+// The linear window of a stream with no end (see HttpSource.unbounded): no file
+// size to take a share of, so a fixed one — about a minute of an SD channel,
+// half of it read-ahead. MIN_BUFFER_SIZE would hold under two seconds of it.
+const UNBOUNDED_WINDOW_SIZE = 32 * 1024 * 1024;
 const MAX_STREAM_BUFFER_SIZE = 250 * 1024 * 1024; // Match max buffer — stream until buffer is full
 // Largest bytes= range asked for in ONE request. The window a stream fills is
 // still MAX_STREAM_BUFFER_SIZE / the whole file; this only splits it into
@@ -241,6 +245,12 @@ export class HttpSource implements SourceAdapter {
   // size is unknown), so it can't be held whole in memory. We run a bounded
   // forward-only sliding window — playback is linear, seeking is impossible.
   private linearMode: boolean = false;
+  // The server answered a whole GET with 200 and no length of any kind — no
+  // Content-Length, no Content-Range: a stream with no end (a live MPEG-TS
+  // channel), not a file whose length a CDN happened to strip. Its size is
+  // unknown for good, so it plays as a linear stream from the first byte, and
+  // waiting for a 206 that will never come only delays the picture.
+  private unbounded: boolean = false;
   // 200-instead-of-206 answers seen since the last 206, across streams. It was
   // a per-call counter, and three retries (fetch + 1.5s each) outlast the 6s
   // stall watchdog in _readInternal, which reopens the stream — so the count
@@ -258,7 +268,11 @@ export class HttpSource implements SourceAdapter {
   // lowest offset any demuxer stream / a just-happened backward seek still
   // needs, so the sliding window never drops bytes a live reader is using —
   // even when streams sit far apart in the file or a rewind just occurred.
-  private recentReads: number[] = [];
+  // Each read carries `at`, how many bytes had been served when it was made
+  // (see readsServed): slideWindow only heeds a read younger than half the
+  // window.
+  private recentReads: { offset: number; at: number }[] = [];
+  private readsServed: number = 0;
 
   // Force restart tracking (to prevent cascading failures)
   private consecutiveForceRestarts: number = 0;
@@ -446,6 +460,16 @@ export class HttpSource implements SourceAdapter {
   /** True once the source is in forward-only linear (non-seekable) playback. */
   isLinearMode(): boolean {
     return this.linearMode;
+  }
+
+  /**
+   * True for a stream with no end: the server answered the whole file with 200
+   * and no length — a live channel, as an IPTV panel serves /live/<id>.ts. Its
+   * bytes are the ones arriving, so nothing can be sought in it and nothing
+   * read to its end. Known once getSize() has resolved.
+   */
+  isEndless(): boolean {
+    return this.unbounded;
   }
 
   /**
@@ -759,12 +783,16 @@ export class HttpSource implements SourceAdapter {
           // GET's Content-Range ("bytes 0-0/<total>").
           const sizeViaRange = await this.resolveSizeViaRange();
           if (sizeViaRange !== null) return sizeViaRange;
+          // The range was ignored and the 200 carries no length: an endless
+          // stream. Its size stays unknown (0); see `unbounded`.
+          if (this.unbounded) return 0;
 
           // Last resort: a plain (un-ranged) GET. Some servers strip
           // Content-Length on HEAD and don't CORS-expose Content-Range on a
           // 206, yet still send Content-Length on a full 200 response.
           const sizeViaGet = await this.resolveSizeViaPlainGet();
           if (sizeViaGet !== null) return sizeViaGet;
+          if (this.unbounded) return 0;
 
           lastError = new Error("Content-Length missing");
         }
@@ -854,6 +882,8 @@ export class HttpSource implements SourceAdapter {
     // Server ignored Range and answered 200, but still reported a length.
     const cl = res.headers.get("Content-Length");
     if (res.status === 200 && cl) return parseInt(cl, 10);
+    // Ignored Range and reported no length at all: a stream with no end.
+    if (res.status === 200 && !contentRange) this.unbounded = true;
     return null;
   }
 
@@ -885,6 +915,8 @@ export class HttpSource implements SourceAdapter {
       const m = /\/\s*(\d+)\s*$/.exec(contentRange);
       if (m) return parseInt(m[1], 10);
     }
+    // A whole GET answered with no length of any kind: a stream with no end.
+    if (res.status === 200 && !contentRange) this.unbounded = true;
     return null;
   }
 
@@ -990,6 +1022,15 @@ export class HttpSource implements SourceAdapter {
     try {
       this.size = await this.resolveSize();
       Logger.debug(TAG, `File size: ${this.size} bytes`);
+
+      if (this.unbounded) {
+        this.resizeBuffer(UNBOUNDED_WINDOW_SIZE);
+        Logger.info(
+          TAG,
+          `Buffer: ${(this.bufferSize / 1024 / 1024).toFixed(1)}MB sliding window for a stream with no end`,
+        );
+        return this.size;
+      }
 
       // Buffer sizing strategy (YouTube-like):
       // - Files <= 250MB: cache entire file (instant seek/replay, zero re-fetch)
@@ -1415,7 +1456,10 @@ export class HttpSource implements SourceAdapter {
           const fitsWhole =
             this.size > 0 && this.size <= this.maxBufferSizeMB * 1024 * 1024;
           this.rangeRetryTally++;
-          if (!(startOffset === 0 && fitsWhole) && this.rangeRetryTally <= MAX_RANGE_RETRIES) {
+          // An endless stream will never answer 206 either: no cache can hold
+          // what has not been sent yet. Its 200 is the stream.
+          const takeIt = startOffset === 0 && (fitsWhole || this.unbounded);
+          if (!takeIt && this.rangeRetryTally <= MAX_RANGE_RETRIES) {
             try { response.body?.cancel(); } catch {}
             Logger.warn(
               TAG,
@@ -1435,7 +1479,9 @@ export class HttpSource implements SourceAdapter {
               TAG,
               fitsWhole
                 ? "No Range support (200) — the file fits the buffer, caching it whole."
-                : `No Range support after ${MAX_RANGE_RETRIES} retries — falling back to sequential playback.`,
+                : this.unbounded
+                  ? "Endless stream (200, no length) — playing it linearly as it arrives."
+                  : `No Range support after ${MAX_RANGE_RETRIES} retries — falling back to sequential playback.`,
             );
             await this.consumeNonRangeStream(response);
             return; // consumeNonRangeStream drives the buffer to EOF + clears streaming
@@ -2049,6 +2095,13 @@ export class HttpSource implements SourceAdapter {
       this.reader = null;
     }
 
+    // A stream with no end that ends anyway has dropped: the server closed it
+    // or the connection failed. It is no end of file — see readArrived.
+    if (this.unbounded && this.atomicIsStreaming() && !this.closed) {
+      this.dropLive(this.streamError ?? new Error("The live stream ended"));
+      return;
+    }
+
     // EOF housekeeping.
     const end = this.atomicGetBufferStart() + this.atomicGetWritePos();
     if (this.size <= 0) this.size = end; // size was unknown — we know it now
@@ -2057,6 +2110,43 @@ export class HttpSource implements SourceAdapter {
       Logger.info(TAG, `Entire file cached (${(this.size / 1048576).toFixed(1)}MB) — full random access.`);
     }
     this.atomicSetStreaming(false);
+  }
+
+  /**
+   * A read of a stream with no end: what has arrived of it, as soon as anything
+   * has. FFmpeg asks for 512KB at a time, and a read that waited for all of it
+   * waited as long as the channel takes to send that much (2.7s on an SD
+   * channel), so playback began with less in hand than the next read would
+   * take and stalled a few seconds in. FFmpeg takes a short read as it comes.
+   *
+   * A stream that sends nothing for the stall timeout has dropped, as one that
+   * ends has (see consumeNonRangeStream). Either is latched as the source's
+   * failure, which the player reports instead of buffering for ever, and the
+   * page can open the channel again.
+   */
+  private async readArrived(offset: number, length: number): Promise<ArrayBuffer> {
+    if (this.bufferEnd <= offset && this.atomicIsStreaming()) {
+      await this.waitForData(offset, 1);
+    }
+    if (this.bufferEnd <= offset) {
+      if (this.closed) throw new Error("Source closed");
+      if (!this.fatalError) {
+        this.dropLive(this.streamError ?? new Error("The live stream stopped sending"));
+      }
+      // No bytes, as at the end of a file, and the latched failure tells the
+      // player which of the two it is (see getFatalError). Thrown, it reached
+      // FFmpeg as error -1, which readFrame takes for a packet: the player was
+      // handed the last one again, and on H.264 went on decoding it until the
+      // stuck watchdog's seek found the failure, eight seconds later.
+      return new ArrayBuffer(0);
+    }
+    return this.readFromBuffer(offset, Math.min(length, this.bufferEnd - offset));
+  }
+
+  private dropLive(error: Error): void {
+    this.fatalError = error;
+    Logger.warn(TAG, `Live stream dropped at ${this.bufferEnd} bytes: ${error.message}`);
+    void this.stopStream();
   }
 
   /**
@@ -2133,9 +2223,17 @@ export class HttpSource implements SourceAdapter {
     // Both rise as playback advances, so keepFrom advances and the window can
     // always slide forward to feed the frontier — no deadlock on a rewind.
     const trail = Math.floor(this.bufferSize / 2);
-    const lag = this.recentReads.length
-      ? Math.min(...this.recentReads)
-      : this.readMax;
+    // A read stops counting as recent once half a window has been read after
+    // it. The ring alone bounds it by count, 64 reads, and FFmpeg reads 512KB
+    // at a time: on a window of 32MB or less, the stream's very first read
+    // stayed the lowest for exactly as long as it takes to fill the window —
+    // which then could not slide, and a live channel stopped after 170s. A
+    // stream that really lags keeps reading, so its reads stay young.
+    const horizon = this.readsServed - trail;
+    let lag = this.readMax;
+    for (const r of this.recentReads) {
+      if (r.at > horizon && r.offset < lag) lag = r.offset;
+    }
     const keepFrom = Math.max(0, Math.min(lag, this.readMax - trail));
     const shift = Math.min(keepFrom - bufStart, writePos);
     if (shift <= 0) return false;
@@ -2448,6 +2546,7 @@ export class HttpSource implements SourceAdapter {
     const cached = this.peekMetadata(offset, length);
     if (cached) {
       this.position = offset + length;
+      if (this.position > this.readMax) this.readMax = this.position; // see the head cache's
       Logger.debug(TAG, `Read: served from metadata LRU`);
       return cached.buffer as ArrayBuffer;
     }
@@ -2488,6 +2587,10 @@ export class HttpSource implements SourceAdapter {
       const result = new Uint8Array(length);
       result.set(this.headBuffer.subarray(offset, offset + length));
       this.position = offset + length;
+      // Consumed all the same: the linear window drops what is behind readMax
+      // (see slideWindow), and one that never hears of these reads holds the
+      // head for good — stalling the stream once it is full.
+      if (this.position > this.readMax) this.readMax = this.position;
 
       // Head cache is always buffered, but don't update maxBufferedEnd here
       // as it's a fixed cache, not streaming data
@@ -2530,6 +2633,7 @@ export class HttpSource implements SourceAdapter {
         // in linear mode, which this source can't satisfy.
         throw new Error("Server does not support range requests.");
       }
+      if (this.unbounded) return this.readArrived(offset, length);
       // Linear mode holds at most one bufferSize-wide window. A read whose end
       // is past (windowStart + bufferSize) can never sit in the window — that's
       // a far forward seek / moov-at-end on an over-cap file, or a single read
@@ -2828,7 +2932,8 @@ export class HttpSource implements SourceAdapter {
     // Track recent read offsets so the linear window knows the lowest byte any
     // stream still needs (see slideWindow). Bounded ring — ~64 reads ≈ 32MB of
     // activity, plenty to span the streams + a transient rewind.
-    this.recentReads.push(offset);
+    this.readsServed += available;
+    this.recentReads.push({ offset, at: this.readsServed });
     if (this.recentReads.length > 64) this.recentReads.shift();
     return result.buffer;
   }

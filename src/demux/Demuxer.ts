@@ -210,7 +210,8 @@ export class Demuxer {
    * where the bytes come from, and the gating splits three ways:
    *
    *  - Local (a File, an object URL, or the desktop shell's loopback server):
-   *    a disk read. Scan it, no size limit.
+   *    a disk read. Scan it, no size limit — as long as it has a size: a
+   *    loopback server streaming a live channel declares none.
    *  - Segmented (HLS/DASH): never. Those are assembled from a playlist whose
    *    window slides, and the stream wrapper — not the container — is the
    *    authority on their duration. Handing one a scanned window length would
@@ -225,24 +226,28 @@ export class Demuxer {
     const key = this.source.getKey();
     let budgetMs = DURATION_SCAN_BUDGET_MS.local;
 
-    if (!Demuxer.isLocallyBacked(key)) {
-      if (key.startsWith("hls-segments:")) {
-        Logger.debug(
-          TAG,
-          "Container reports no duration; segmented source owns its own duration",
-        );
-        return 0;
-      }
+    if (key.startsWith("hls-segments:")) {
+      Logger.debug(
+        TAG,
+        "Container reports no duration; segmented source owns its own duration",
+      );
+      return 0;
+    }
 
+    // No declared size, local or not: a chunked/endless response (a live
+    // channel — from an IPTV panel, or a tuner's server on this machine), whose
+    // end a scan can only wait for. A File and an object URL always know theirs.
+    const size = await this.source.getSize().catch(() => 0);
+    if (!Number.isFinite(size) || size <= 0) {
+      Logger.debug(
+        TAG,
+        "Container reports no duration and the source declares no size; skipping scan",
+      );
+      return 0;
+    }
+
+    if (!Demuxer.isLocallyBacked(key)) {
       budgetMs = DURATION_SCAN_BUDGET_MS.remote;
-      const size = await this.source.getSize().catch(() => 0);
-      if (!Number.isFinite(size) || size <= 0) {
-        Logger.debug(
-          TAG,
-          "Container reports no duration and the source declares no size; skipping scan",
-        );
-        return 0;
-      }
       if (size > REMOTE_DURATION_SCAN_MAX_BYTES) {
         Logger.debug(
           TAG,
@@ -659,7 +664,24 @@ export class Demuxer {
       throw new Error("Demuxer not opened");
     }
 
+    // A stream with no end has no place to seek to: what is behind the read
+    // has been let go, what is ahead has not been sent, and FFmpeg finds a
+    // time in a transport stream by bisecting a file whose size it is not
+    // given. Asked anyway, it failed with error -1 about as often as it
+    // landed, and a failed seek ends playback. So the read carries on from
+    // where it is: the caller's seek still flushes the decoders and waits for
+    // a keyframe, and on a live channel that is the next one to arrive.
+    if (this.isEndless()) {
+      Logger.debug(TAG, `Endless stream: carrying on from the read instead of seeking to ${timestamp}s`);
+      return;
+    }
+
     await this.bindings.seek(timestamp, -1, flags);
+  }
+
+  /** The source is a stream with no end (see HttpSource.isEndless). */
+  isEndless(): boolean {
+    return (this.source as { isEndless?: () => boolean }).isEndless?.() === true;
   }
 
   /**
