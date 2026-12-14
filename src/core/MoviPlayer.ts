@@ -3871,7 +3871,12 @@ export class MoviPlayer extends EventEmitter<PlayerEventMap> {
       // Clock operates in media time (PTS), so it runs from startTime to startTime + duration
       this.startTime = this.mediaInfo.startTime || 0;
       this.seekKeyframeOffset = 0;
-      this.clock.setDuration(this.mediaInfo.duration + this.startTime);
+      // An unknown duration (0: a live stream, a .ts nothing could scan) is no
+      // end to clamp to — startTime + 0 would pin the clock at the first PTS
+      // and every currentTime after it at 0. The clock clamps only when > 0.
+      this.clock.setDuration(
+        this.mediaInfo.duration > 0 ? this.mediaInfo.duration + this.startTime : 0,
+      );
       this.clock.seek(this.startTime);
 
       // Does the video track stop before the file does? (See _videoTailStart.)
@@ -10201,6 +10206,22 @@ export class MoviPlayer extends EventEmitter<PlayerEventMap> {
           break;
         }
 
+        if (!fromAheadStash && this.liveTimelineBreak(packet)) {
+          // The new timeline starts at this packet. Below the origin, the
+          // origin goes with it: the seek drops what lands before its target,
+          // and that would be every frame of the new timeline.
+          if (packet.timestamp < this.startTime) this.startTime = packet.timestamp;
+          const target = packet.timestamp - this.startTime;
+          setTimeout(() => {
+            this.seek(target, {
+              suppressSpinner: true,
+              preservePlaying: true,
+              internal: true,
+            }).catch((e) => Logger.warn(TAG, "Live timeline re-anchor failed", e));
+          }, 0);
+          return;
+        }
+
         // Dispatch to decoders/renderers
         if (this.trackManager.isActiveStream(packet.streamIndex)) {
           const activeVideo = this.trackManager.getActiveVideoTrack();
@@ -10801,7 +10822,12 @@ export class MoviPlayer extends EventEmitter<PlayerEventMap> {
         errorMessage.includes("Video not found") ||
         errorMessage.includes("Failed to fetch video resource") ||
         errorMessage.includes("Stream failed after") ||
-        errorMessage.includes("Server does not support range requests");
+        errorMessage.includes("Server does not support range requests") ||
+        // Whatever it says, a failure the source has latched is final (see
+        // getSourceFailure): a live stream that dropped, for one, which went
+        // on being retried every frame until the stuck watchdog's seek ran
+        // into it, nine seconds and five hundred log lines later.
+        this.getSourceFailure() !== null;
 
       if (isWasmFatal) {
         // The abort left the SHARED cached WASM module permanently dead — the
@@ -15377,8 +15403,54 @@ export class MoviPlayer extends EventEmitter<PlayerEventMap> {
     return !!(this.streamWrapper as any)?.hasThumbnails?.();
   }
 
+  /** Last decode time of each playing stream of a stream with no end. */
+  private _liveLastDts = new Map<number, number>();
+
+  /**
+   * Has a stream with no end just changed timeline under the player?
+   *
+   * A file's timestamps run on from where they began. A live channel's need
+   * not: when the encoder behind it restarts, they start again wherever the
+   * new one begins, mid-response, with nothing in the bytes to say so. Two
+   * ways to freeze, both measured: a timeline that went back, on a real
+   * channel after the provider faltered, had the renderer refuse every frame
+   * as older than the one on screen — 1916 of them over 65s, the picture held
+   * and no error raised; one 60s ahead had the sound play on under a picture
+   * waiting a minute for the clock. The seek this calls for starts the player
+   * again on the new timeline (see the caller).
+   *
+   * Decode time, per stream, of the playing video and audio only: it runs
+   * forward on each of them, where presentation time steps back by the
+   * B-frames and a sparse subtitle stream can be quiet for minutes. Back by
+   * more than a second, or on by more than five, is a new timeline.
+   */
+  private liveTimelineBreak(packet: Packet): boolean {
+    if (!this.demuxer?.isEndless()) return false;
+    const stream = packet.streamIndex;
+    if (
+      stream !== this.trackManager.getActiveVideoTrack()?.id &&
+      stream !== this.trackManager.getActiveAudioTrack()?.id
+    ) {
+      return false;
+    }
+    const last = this._liveLastDts.get(stream);
+    this._liveLastDts.set(stream, packet.dts);
+    if (last === undefined || (packet.dts >= last - 1 && packet.dts <= last + 5)) {
+      return false;
+    }
+    Logger.warn(
+      TAG,
+      `Live timeline jumped from ${last.toFixed(3)}s to ${packet.dts.toFixed(3)}s (stream ${stream}) — starting again on the new one`,
+    );
+    this._liveLastDts.clear();
+    return true;
+  }
+
   /** True for a live (dynamic) adaptive stream — drives the LIVE indicator. */
   isLiveStream(): boolean {
+    // A stream with no end (an IPTV channel's /live/<id>.ts) is live too:
+    // LIVE in place of a timeline that has neither a length nor a way back.
+    if (!this.streamWrapper && this.demuxer?.isEndless()) return true;
     // Shaka-only extras — undefined on the hls.js/dash.js fallback wrappers.
     return (this.streamWrapper as any)?.isLive?.() ?? false;
   }
@@ -15390,6 +15462,8 @@ export class MoviPlayer extends EventEmitter<PlayerEventMap> {
 
   /** Live-edge time of a live stream (seekable range end). */
   getLiveEdge(): number {
+    // A stream with no end plays only at its edge: the playhead is the edge.
+    if (!this.streamWrapper && this.demuxer?.isEndless()) return this.getCurrentTime();
     return (this.streamWrapper as any)?.getLiveEdge?.() ?? this.getDuration();
   }
 
@@ -15896,6 +15970,9 @@ export class MoviPlayer extends EventEmitter<PlayerEventMap> {
   private async prefetchActiveSubtitleStream(): Promise<void> {
     if (this.prefetchInFlight) return;
     if (!this.demuxer || !this.videoRenderer) return;
+    // The prefetch reads the source to its end and seeks back, and a stream
+    // with no end has neither: its cues are read as the stream plays.
+    if (this.demuxer.isEndless()) return;
     const subtitleTrack = this.trackManager.getActiveSubtitleTrack();
     if (!subtitleTrack) return;
     if (this.prefetchedSubtitleStream === subtitleTrack.id) return;
