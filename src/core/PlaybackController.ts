@@ -5,6 +5,7 @@
 import type { Packet } from '../types';
 import { Demuxer } from '../demux';
 import { MoviVideoDecoder } from '../decode/VideoDecoder';
+import type { DecodedVideoFrame } from '../decode/PlanarYuvFrame';
 import { MoviAudioDecoder } from '../decode/AudioDecoder';
 import { CanvasRenderer } from '../render/CanvasRenderer';
 import { AudioRenderer } from '../render/AudioRenderer';
@@ -107,7 +108,7 @@ export class PlaybackController {
   /**
    * Render a video frame with timing
    */
-  private renderVideoFrame(frame: VideoFrame): void {
+  private renderVideoFrame(frame: DecodedVideoFrame): void {
     const frameTime = frame.timestamp / 1_000_000; // Convert from microseconds to seconds
     const currentTime = this.clock.getTime();
     

@@ -5,6 +5,7 @@
 import type { VideoTrack, VideoDecoderConfig } from "../types";
 import { Logger } from "../utils/Logger";
 import { SoftwareVideoDecoder } from "./SoftwareVideoDecoder";
+import type { DecodedVideoFrame } from "./PlanarYuvFrame";
 import { WasmBindings } from "../wasm/bindings";
 
 import { CodecParser } from "./CodecParser";
@@ -105,7 +106,7 @@ export class MoviVideoDecoder {
   private hardwareUnavailable: boolean = false;
 
 
-  private pendingFrames: VideoFrame[] = [];
+  private pendingFrames: DecodedVideoFrame[] = [];
   private pendingChunks: Array<{
     data: Uint8Array;
     timestamp: number;
@@ -113,7 +114,7 @@ export class MoviVideoDecoder {
   }> = [];
   // ... (fields same) ...
   private isConfigured: boolean = false;
-  private onFrame: ((frame: VideoFrame) => void) | null = null;
+  private onFrame: ((frame: DecodedVideoFrame) => void) | null = null;
 
   // When the decoder last handed out a frame. This is the honest answer to
   // "is the picture still coming?", and it is asked at the SOURCE rather than
@@ -716,6 +717,10 @@ export class MoviVideoDecoder {
     if (this.useSoftware && this.swDecoder) {
       this.swDecoder.setNonRefSkip(enabled);
     }
+  }
+
+  disablePlanarYuv(): void {
+    this.swDecoder?.disablePlanarYuv();
   }
 
   /**
@@ -1537,7 +1542,7 @@ export class MoviVideoDecoder {
   /**
    * Set frame output callback
    */
-  setOnFrame(callback: (frame: VideoFrame) => void): void {
+  setOnFrame(callback: (frame: DecodedVideoFrame) => void): void {
     this.onFrame = callback;
 
     if (this.swDecoder) {

@@ -109,6 +109,22 @@ const movilogRewritePlugin = () => ({
   },
 });
 
+// Inline SW-decode workers always receive a compiled WebAssembly.Module or an
+// explicit wasmUrl from the main thread, so stripping the fallback `new URL`
+// inside the worker sub-build prevents Vite from double-embedding movi.wasm
+// inside the base64 worker string.
+const stripWorkerWasmUrlPlugin = () => ({
+  name: 'strip-worker-wasm-url',
+  transform(code, id) {
+    if (!id.replace(/\\/g, '/').endsWith('/dist/wasm/external/movi.js')) return null;
+    const next = code.replace(
+      'return new URL("movi.wasm",import.meta.url).href',
+      'return ""',
+    );
+    return next === code ? null : { code: next, map: null };
+  },
+});
+
 const terserConfig = {
   compress: {
     drop_console: true,
@@ -191,6 +207,10 @@ async function buildEntry(entry, format) {
     // No dts plugin: tsc emits the declarations before this script runs. See
     // the note at the top of the file.
     plugins: [],
+    worker: {
+      format: 'iife',
+      plugins: () => [stripWorkerWasmUrlPlugin()],
+    },
     logLevel: VERBOSE ? 'info' : 'warn',
     build: {
       // Native class fields output (no __publicField helper). Required

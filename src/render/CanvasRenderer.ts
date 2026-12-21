@@ -6,6 +6,12 @@
 import { Logger } from "../utils/Logger";
 import type { SubtitleCue } from "../types";
 import { KARAOKE_GHOST_DELIM } from "./sanitizeVttHtml";
+import {
+  isPlanarYuvFrame,
+  type DecodedVideoFrame,
+  type PlanarYuvFormat,
+  type PlanarYuvFrame,
+} from "../decode/PlanarYuvFrame";
 
 const TAG = "CanvasRenderer";
 
@@ -23,7 +29,7 @@ const TAG = "CanvasRenderer";
  * Uploading the element itself takes the browser's accelerated video-texture
  * path instead, which is the one every WebGL video site depends on.
  */
-export type RenderSource = VideoFrame | HTMLVideoElement;
+export type RenderSource = VideoFrame | PlanarYuvFrame | HTMLVideoElement;
 
 /** Narrow a RenderSource to the <video>-element case. */
 export function isVideoElementSource(
@@ -69,6 +75,37 @@ export class CanvasRenderer {
   private gl: WebGL2RenderingContext | null = null;
   private program: WebGLProgram | null = null;
   private texture: WebGLTexture | null = null;
+  private yuv8Program: WebGLProgram | null = null;
+  private yuv10Program: WebGLProgram | null = null;
+  private yuv8Locs: {
+    texY: WebGLUniformLocation | null;
+    texU: WebGLUniformLocation | null;
+    texV: WebGLUniformLocation | null;
+    yScaleOffset: WebGLUniformLocation | null;
+    uvScaleOffset: WebGLUniformLocation | null;
+    yuvMatrix: WebGLUniformLocation | null;
+  } | null = null;
+  private yuv10Locs: {
+    texY: WebGLUniformLocation | null;
+    texU: WebGLUniformLocation | null;
+    texV: WebGLUniformLocation | null;
+    yScaleOffset: WebGLUniformLocation | null;
+    uvScaleOffset: WebGLUniformLocation | null;
+    yuvMatrix: WebGLUniformLocation | null;
+    ySize: WebGLUniformLocation | null;
+    uvSize: WebGLUniformLocation | null;
+    applyPq: WebGLUniformLocation | null;
+    hdrEnabled: WebGLUniformLocation | null;
+  } | null = null;
+  private yuvTextures: [WebGLTexture, WebGLTexture, WebGLTexture] | null = null;
+  private yuvTexW: number = 0;
+  private yuvTexH: number = 0;
+  private yuvTexUvW: number = 0;
+  private yuvTexUvH: number = 0;
+  private yuvTexFmt: PlanarYuvFormat | null = null;
+  private vrYuvFbo: WebGLFramebuffer | null = null;
+  private vrYuvW: number = 0;
+  private vrYuvH: number = 0;
   private vao: WebGLVertexArrayObject | null = null;
   private width: number = 0;
   private height: number = 0;
@@ -76,7 +113,7 @@ export class CanvasRenderer {
   private hasNativeHDRSupport: boolean = false; // Native HDR support detection (Chromium)
 
   // Frame queue for presentation timing
-  private frameQueue: VideoFrame[] = [];
+  private frameQueue: DecodedVideoFrame[] = [];
   // Increased for 4K 60fps: need ~1.5-2s buffering = 90-120 frames at 60fps
   // Base size of 120 provides ~2s at 60fps, ~4s at 30fps
   private static readonly MAX_FRAME_QUEUE = 120;
@@ -311,6 +348,9 @@ export class CanvasRenderer {
   getFrameStats(): { presented: number; dropped: number } {
     return { presented: this.framesPresented, dropped: this.framesDropped };
   }
+  /** Called once per source if planar YUV shaders or textures cannot run. */
+  onPlanarYuvUnsupported: (() => void) | null = null;
+  private _yuvFallbackNotified: boolean = false;
   /** Called for every frame that reaches the screen — drives the element's
    *  requestVideoFrameCallback. */
   onFramePresented: ((mediaTime: number) => void) | null = null;
@@ -596,6 +636,7 @@ export class CanvasRenderer {
     this._perfArmedAt = 0; // stamped on the first sample once playback is live
     this.resetRafCadence();
     this._hostContentionLogged = false;
+    this._yuvFallbackNotified = false;
 
     // Set rotation from metadata
     if (rotation !== undefined) {
@@ -2081,6 +2122,7 @@ export class CanvasRenderer {
       this.vrPitchVel = 0;
     } else if (this.gl && this.texture) {
       // Restore CLAMP_TO_EDGE for the flat path when leaving VR.
+      this.gl.activeTexture(this.gl.TEXTURE0);
       this.gl.bindTexture(this.gl.TEXTURE_2D, this.texture);
       this.gl.texParameteri(
         this.gl.TEXTURE_2D,
@@ -2809,9 +2851,9 @@ export class CanvasRenderer {
   }
 
   /**
-   * Queue a VideoFrame for presentation (instead of immediate render)
+   * Queue a decoded frame for presentation (instead of immediate render)
    */
-  queueFrame(frame: VideoFrame): void {
+  queueFrame(frame: DecodedVideoFrame): void {
     // Emergency limit - drop if queue is too full (10x normal size)
     if (this.frameQueue.length >= CanvasRenderer.MAX_FRAME_QUEUE * 10) {
       frame.close();
@@ -3352,7 +3394,7 @@ export class CanvasRenderer {
    * Uses timestamp-based presentation (like YouTube) - no forced frame repetition
    * Works smoothly for ALL frame rates: 24fps, 30fps, 50fps, 60fps, etc.
    */
-  private selectFrameForPresentation(currentTime: number): VideoFrame | null {
+  private selectFrameForPresentation(currentTime: number): DecodedVideoFrame | null {
     if (this.frameQueue.length === 0) {
       return null;
     }
@@ -3446,7 +3488,7 @@ export class CanvasRenderer {
 
     // Timestamp-based frame selection (like YouTube)
     // Find the best frame for currentTime - works for ALL frame rates
-    let bestFrame: VideoFrame | null = null;
+    let bestFrame: DecodedVideoFrame | null = null;
     let bestIndex = -1;
 
     // After seek, be more permissive to prevent stuttering
@@ -3495,7 +3537,7 @@ export class CanvasRenderer {
       }
     }
 
-    // If no frame is due yet, check if we should present an early frame
+    //If no frame is due yet, check if we should present an early frame
     // This handles the case where we're slightly behind
     if (!bestFrame && this.frameQueue.length > 0) {
       const firstFrame = this.frameQueue[0];
@@ -3615,6 +3657,501 @@ export class CanvasRenderer {
     return null;
   }
 
+  private ensureYuvTextures(
+    gl: WebGL2RenderingContext,
+    format: PlanarYuvFormat,
+  ): [WebGLTexture, WebGLTexture, WebGLTexture] | null {
+    if (!this.yuvTextures) {
+      const tY = gl.createTexture();
+      const tU = gl.createTexture();
+      const tV = gl.createTexture();
+      if (!tY || !tU || !tV) {
+        if (tY) gl.deleteTexture(tY);
+        if (tU) gl.deleteTexture(tU);
+        if (tV) gl.deleteTexture(tV);
+        return null;
+      }
+      for (const tex of [tY, tU, tV]) {
+        gl.bindTexture(gl.TEXTURE_2D, tex);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+      }
+      this.yuvTextures = [tY, tU, tV];
+      this.yuvTexFmt = null;
+    }
+    if (this.yuvTexFmt !== format) {
+      const filter = format === "yuv420p10le" ? gl.NEAREST : gl.LINEAR;
+      for (const tex of this.yuvTextures) {
+        gl.bindTexture(gl.TEXTURE_2D, tex);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, filter);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, filter);
+      }
+    }
+    return this.yuvTextures;
+  }
+
+  private compileYuvProgram(
+    gl: WebGL2RenderingContext,
+    fragSource: string,
+    label: string,
+  ): WebGLProgram | null {
+    const vsSource = `#version 300 es
+    layout(location = 0) in vec2 a_position;
+    layout(location = 1) in vec2 a_texCoord;
+    out vec2 v_texCoord;
+    void main() {
+      gl_Position = vec4(a_position, 0.0, 1.0);
+      v_texCoord = a_texCoord;
+    }`;
+    const createShader = (type: number, source: string) => {
+      const shader = gl.createShader(type);
+      if (!shader) return null;
+      gl.shaderSource(shader, source);
+      gl.compileShader(shader);
+      if (!gl.getShaderParameter(shader, gl.COMPILE_STATUS)) {
+        Logger.error(TAG, `${label} shader compile error:`, gl.getShaderInfoLog(shader));
+        gl.deleteShader(shader);
+        return null;
+      }
+      return shader;
+    };
+    const vert = createShader(gl.VERTEX_SHADER, vsSource);
+    const frag = createShader(gl.FRAGMENT_SHADER, fragSource);
+    if (!vert || !frag) {
+      if (vert) gl.deleteShader(vert);
+      if (frag) gl.deleteShader(frag);
+      return null;
+    }
+    const program = gl.createProgram();
+    if (!program) {
+      gl.deleteShader(vert);
+      gl.deleteShader(frag);
+      return null;
+    }
+    gl.attachShader(program, vert);
+    gl.attachShader(program, frag);
+    gl.linkProgram(program);
+    gl.deleteShader(vert);
+    gl.deleteShader(frag);
+    if (!gl.getProgramParameter(program, gl.LINK_STATUS)) {
+      Logger.error(TAG, `${label} program link error:`, gl.getProgramInfoLog(program));
+      gl.deleteProgram(program);
+      return null;
+    }
+    return program;
+  }
+
+  private initYuv8Program(gl: WebGL2RenderingContext): boolean {
+    if (this.yuv8Program && this.yuv8Locs) return true;
+    const fsSource = `#version 300 es
+    precision highp float;
+    uniform sampler2D u_texY;
+    uniform sampler2D u_texU;
+    uniform sampler2D u_texV;
+    uniform vec2 u_yScaleOffset;
+    uniform vec2 u_uvScaleOffset;
+    uniform mat3 u_yuvMatrix;
+    uniform vec4 u_crop;
+    uniform vec3 u_round;
+    uniform vec4 u_radii;
+    float movi_cornerR(vec2 p, vec2 h) {
+      return p.x < h.x ? (p.y >= h.y ? u_radii.x : u_radii.w) : (p.y >= h.y ? u_radii.y : u_radii.z);
+    }
+    in vec2 v_texCoord;
+    out vec4 outColor;
+    void main() {
+      vec2 uv = mix(u_crop.xy, u_crop.zw, v_texCoord);
+      float y = texture(u_texY, uv).r * u_yScaleOffset.x + u_yScaleOffset.y;
+      float u = texture(u_texU, uv).r * u_uvScaleOffset.x + u_uvScaleOffset.y;
+      float v = texture(u_texV, uv).r * u_uvScaleOffset.x + u_uvScaleOffset.y;
+      vec3 rgb = clamp(u_yuvMatrix * vec3(y, u, v), 0.0, 1.0);
+      outColor = vec4(rgb, 1.0);
+      if (u_round.x > 0.0) {
+        vec2 halfSize = u_round.yz * 0.5;
+        float rr = movi_cornerR(gl_FragCoord.xy, halfSize);
+        vec2 q = abs(gl_FragCoord.xy - halfSize) - (halfSize - vec2(rr));
+        float d = length(max(q, vec2(0.0))) + min(max(q.x, q.y), 0.0) - rr;
+        outColor *= 1.0 - smoothstep(-0.5, 0.5, d);
+      }
+    }`;
+    const prog = this.compileYuvProgram(gl, fsSource, "YUV8");
+    if (!prog) return false;
+    this.yuv8Program = prog;
+    this.yuv8Locs = {
+      texY: gl.getUniformLocation(prog, "u_texY"),
+      texU: gl.getUniformLocation(prog, "u_texU"),
+      texV: gl.getUniformLocation(prog, "u_texV"),
+      yScaleOffset: gl.getUniformLocation(prog, "u_yScaleOffset"),
+      uvScaleOffset: gl.getUniformLocation(prog, "u_uvScaleOffset"),
+      yuvMatrix: gl.getUniformLocation(prog, "u_yuvMatrix"),
+    };
+    gl.useProgram(prog);
+    if (this.yuv8Locs.texY) gl.uniform1i(this.yuv8Locs.texY, 0);
+    if (this.yuv8Locs.texU) gl.uniform1i(this.yuv8Locs.texU, 1);
+    if (this.yuv8Locs.texV) gl.uniform1i(this.yuv8Locs.texV, 2);
+    return true;
+  }
+
+  private initYuv10Program(gl: WebGL2RenderingContext): boolean {
+    if (this.yuv10Program && this.yuv10Locs) return true;
+    const fsSource = `#version 300 es
+    precision highp float;
+    precision highp usampler2D;
+    uniform usampler2D u_texY;
+    uniform usampler2D u_texU;
+    uniform usampler2D u_texV;
+    uniform vec2 u_yScaleOffset;
+    uniform vec2 u_uvScaleOffset;
+    uniform mat3 u_yuvMatrix;
+    uniform vec2 u_ySize;
+    uniform vec2 u_uvSize;
+    uniform float u_applyPq;
+    uniform float u_hdrEnabled;
+    uniform vec4 u_crop;
+    uniform vec3 u_round;
+    uniform vec4 u_radii;
+    float movi_cornerR(vec2 p, vec2 h) {
+      return p.x < h.x ? (p.y >= h.y ? u_radii.x : u_radii.w) : (p.y >= h.y ? u_radii.y : u_radii.z);
+    }
+    const float m1 = 2610.0 / 16384.0;
+    const float m2 = 2523.0 / 4096.0 * 128.0;
+    const float c1 = 3424.0 / 4096.0;
+    const float c2 = 2413.0 / 4096.0 * 32.0;
+    const float c3 = 2392.0 / 4096.0 * 32.0;
+    vec3 PQtoLinear(vec3 pq) {
+      vec3 colToPow = pow(pq, vec3(1.0 / m2));
+      vec3 num = max(colToPow - c1, vec3(0.0));
+      vec3 den = c2 - c3 * colToPow;
+      return pow(num / den, vec3(1.0 / m1));
+    }
+    vec3 toneMapReinhard(vec3 hdr, float exposure) {
+      vec3 mapped = hdr * exposure;
+      return mapped / (1.0 + mapped);
+    }
+    vec3 adjustSaturation(vec3 color, float saturation) {
+      float luminance = dot(color, vec3(0.2126, 0.7152, 0.0722));
+      return mix(vec3(luminance), color, saturation);
+    }
+    float sampleBilinear10(usampler2D tex, vec2 uv, vec2 size) {
+      vec2 pos = uv * size - 0.5;
+      ivec2 p0 = ivec2(floor(pos));
+      vec2 f = pos - vec2(p0);
+      ivec2 maxC = ivec2(size) - 1;
+      ivec2 c00 = clamp(p0, ivec2(0), maxC);
+      ivec2 c11 = clamp(p0 + 1, ivec2(0), maxC);
+      float t00 = float(texelFetch(tex, c00, 0).r);
+      float t10 = float(texelFetch(tex, ivec2(c11.x, c00.y), 0).r);
+      float t01 = float(texelFetch(tex, ivec2(c00.x, c11.y), 0).r);
+      float t11 = float(texelFetch(tex, c11, 0).r);
+      return mix(mix(t00, t10, f.x), mix(t01, t11, f.x), f.y);
+    }
+    in vec2 v_texCoord;
+    out vec4 outColor;
+    void main() {
+      vec2 uv = mix(u_crop.xy, u_crop.zw, v_texCoord);
+      float y = sampleBilinear10(u_texY, uv, u_ySize) * u_yScaleOffset.x + u_yScaleOffset.y;
+      float u = sampleBilinear10(u_texU, uv, u_uvSize) * u_uvScaleOffset.x + u_uvScaleOffset.y;
+      float v = sampleBilinear10(u_texV, uv, u_uvSize) * u_uvScaleOffset.x + u_uvScaleOffset.y;
+      vec3 rgb = clamp(u_yuvMatrix * vec3(y, u, v), 0.0, 1.0);
+      if (u_applyPq > 0.5) {
+        vec3 linear = PQtoLinear(rgb);
+        float exposure = mix(22.0, 26.0, u_hdrEnabled);
+        vec3 sdr = toneMapReinhard(linear, exposure);
+        float saturation = mix(1.1, 1.25, u_hdrEnabled);
+        sdr = adjustSaturation(sdr, saturation);
+        rgb = pow(sdr, vec3(1.0 / 2.2));
+      }
+      outColor = vec4(rgb, 1.0);
+      if (u_round.x > 0.0) {
+        vec2 halfSize = u_round.yz * 0.5;
+        float rr = movi_cornerR(gl_FragCoord.xy, halfSize);
+        vec2 q = abs(gl_FragCoord.xy - halfSize) - (halfSize - vec2(rr));
+        float d = length(max(q, vec2(0.0))) + min(max(q.x, q.y), 0.0) - rr;
+        outColor *= 1.0 - smoothstep(-0.5, 0.5, d);
+      }
+    }`;
+    const prog = this.compileYuvProgram(gl, fsSource, "YUV10");
+    if (!prog) return false;
+    this.yuv10Program = prog;
+    this.yuv10Locs = {
+      texY: gl.getUniformLocation(prog, "u_texY"),
+      texU: gl.getUniformLocation(prog, "u_texU"),
+      texV: gl.getUniformLocation(prog, "u_texV"),
+      yScaleOffset: gl.getUniformLocation(prog, "u_yScaleOffset"),
+      uvScaleOffset: gl.getUniformLocation(prog, "u_uvScaleOffset"),
+      yuvMatrix: gl.getUniformLocation(prog, "u_yuvMatrix"),
+      ySize: gl.getUniformLocation(prog, "u_ySize"),
+      uvSize: gl.getUniformLocation(prog, "u_uvSize"),
+      applyPq: gl.getUniformLocation(prog, "u_applyPq"),
+      hdrEnabled: gl.getUniformLocation(prog, "u_hdrEnabled"),
+    };
+    gl.useProgram(prog);
+    if (this.yuv10Locs.texY) gl.uniform1i(this.yuv10Locs.texY, 0);
+    if (this.yuv10Locs.texU) gl.uniform1i(this.yuv10Locs.texU, 1);
+    if (this.yuv10Locs.texV) gl.uniform1i(this.yuv10Locs.texV, 2);
+    return true;
+  }
+
+  private computeYuvColorParams(frame: PlanarYuvFrame): {
+    yScale: number;
+    yOffset: number;
+    uvScale: number;
+    uvOffset: number;
+    matrix: Float32Array;
+  } {
+    // AVColorSpace: 1=BT709, 5=BT470BG, 6=SMPTE170M, 9=BT2020_NCL, 10=BT2020_CL
+    let rV: number;
+    let gU: number;
+    let gV: number;
+    let bU: number;
+    if (frame.colorSpace === 9 || frame.colorSpace === 10) {
+      rV = 1.4746;
+      gU = 0.164553;
+      gV = 0.571353;
+      bU = 1.8814;
+    } else if (frame.colorSpace === 5 || frame.colorSpace === 6) {
+      rV = 1.402;
+      gU = 0.344136;
+      gV = 0.714136;
+      bU = 1.772;
+    } else if (
+      frame.colorSpace === 1 ||
+      frame.codedWidth >= 1280 ||
+      frame.codedHeight >= 720
+    ) {
+      rV = 1.5748;
+      gU = 0.187324;
+      gV = 0.468124;
+      bU = 1.8556;
+    } else {
+      rV = 1.402;
+      gU = 0.344136;
+      gV = 0.714136;
+      bU = 1.772;
+    }
+    // Column-major 3x3 matrix multiplying vec3(y, u, v).
+    const matrix = new Float32Array([
+      1, 1, 1,
+      0, -gU, bU,
+      rV, -gV, 0,
+    ]);
+
+    // AVColorRange: 2 = AVCOL_RANGE_JPEG (full range)
+    const isFull = frame.colorRange === 2;
+    if (frame.format === "yuv420p10le") {
+      if (isFull) {
+        return {
+          yScale: 1 / 1023,
+          yOffset: 0,
+          uvScale: 1 / 1023,
+          uvOffset: -512 / 1023,
+          matrix,
+        };
+      }
+      return {
+        yScale: 1 / 876,
+        yOffset: -64 / 876,
+        uvScale: 1 / 896,
+        uvOffset: -512 / 896,
+        matrix,
+      };
+    }
+
+    if (isFull) {
+      return {
+        yScale: 1,
+        yOffset: 0,
+        uvScale: 1,
+        uvOffset: -128 / 255,
+        matrix,
+      };
+    }
+    const yScale = 255 / 219;
+    const uvScale = 255 / 224;
+    return {
+      yScale,
+      yOffset: -(16 / 255) * yScale,
+      uvScale,
+      uvOffset: -(128 / 255) * uvScale,
+      matrix,
+    };
+  }
+
+  private notifyPlanarYuvUnsupported(): void {
+    if (this._yuvFallbackNotified) return;
+    this._yuvFallbackNotified = true;
+    this.onPlanarYuvUnsupported?.();
+  }
+
+  private uploadPlanarYuvFrame(
+    gl: WebGL2RenderingContext,
+    frame: PlanarYuvFrame,
+  ): WebGLProgram | null {
+    if (frame.closed || !frame.yPlane || !frame.uPlane || !frame.vPlane) {
+      return null;
+    }
+    const is10 = frame.format === "yuv420p10le";
+    const ok = is10 ? this.initYuv10Program(gl) : this.initYuv8Program(gl);
+    if (!ok) return null;
+    const prog = is10 ? this.yuv10Program : this.yuv8Program;
+    const locs = is10 ? this.yuv10Locs : this.yuv8Locs;
+    if (!prog || !locs) return null;
+
+    const textures = this.ensureYuvTextures(gl, frame.format);
+    if (!textures) return null;
+
+    const w = frame.codedWidth;
+    const h = frame.codedHeight;
+    const uvW = frame.uvWidth;
+    const uvH = frame.uvHeight;
+    const canSubImage =
+      this.yuvTexFmt === frame.format &&
+      this.yuvTexW === w &&
+      this.yuvTexH === h &&
+      this.yuvTexUvW === uvW &&
+      this.yuvTexUvH === uvH;
+
+    const internalFmt = is10 ? gl.R16UI : gl.R8;
+    const srcFmt = is10 ? gl.RED_INTEGER : gl.RED;
+    const srcType = is10 ? gl.UNSIGNED_SHORT : gl.UNSIGNED_BYTE;
+
+    gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
+    try {
+      const planes: Array<[WebGLTexture, number, number, Uint8Array | Uint16Array]> = [
+        [textures[0], w, h, frame.yPlane],
+        [textures[1], uvW, uvH, frame.uPlane],
+        [textures[2], uvW, uvH, frame.vPlane],
+      ];
+      for (let i = 0; i < 3; i++) {
+        const [tex, pw, ph, data] = planes[i];
+        gl.activeTexture(gl.TEXTURE0 + i);
+        gl.bindTexture(gl.TEXTURE_2D, tex);
+        if (canSubImage) {
+          gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, pw, ph, srcFmt, srcType, data);
+        } else {
+          gl.texImage2D(
+            gl.TEXTURE_2D,
+            0,
+            internalFmt,
+            pw,
+            ph,
+            0,
+            srcFmt,
+            srcType,
+            data,
+          );
+        }
+      }
+    } finally {
+      gl.pixelStorei(gl.UNPACK_ALIGNMENT, 4);
+    }
+
+    if (!canSubImage) {
+      this.yuvTexFmt = frame.format;
+      this.yuvTexW = w;
+      this.yuvTexH = h;
+      this.yuvTexUvW = uvW;
+      this.yuvTexUvH = uvH;
+    }
+
+    const params = this.computeYuvColorParams(frame);
+    gl.useProgram(prog);
+    if (locs.yScaleOffset) {
+      gl.uniform2f(locs.yScaleOffset, params.yScale, params.yOffset);
+    }
+    if (locs.uvScaleOffset) {
+      gl.uniform2f(locs.uvScaleOffset, params.uvScale, params.uvOffset);
+    }
+    if (locs.yuvMatrix) {
+      gl.uniformMatrix3fv(locs.yuvMatrix, false, params.matrix);
+    }
+    if (is10 && this.yuv10Locs) {
+      if (this.yuv10Locs.ySize) gl.uniform2f(this.yuv10Locs.ySize, w, h);
+      if (this.yuv10Locs.uvSize) gl.uniform2f(this.yuv10Locs.uvSize, uvW, uvH);
+      // AVColorTransferCharacteristic: 16 = SMPTE2084 (PQ)
+      const drawingSpace = (
+        gl as unknown as { drawingBufferColorSpace?: string }
+      ).drawingBufferColorSpace;
+      const isNativePqCanvas =
+        this.hasNativeHDRSupport &&
+        this.hdrEnabled &&
+        drawingSpace === "rec2100-pq";
+      const applyPq =
+        this.isHDRSource && frame.colorTransfer === 16 && !isNativePqCanvas
+          ? 1.0
+          : 0.0;
+      if (this.yuv10Locs.applyPq) gl.uniform1f(this.yuv10Locs.applyPq, applyPq);
+      if (this.yuv10Locs.hdrEnabled) {
+        gl.uniform1f(this.yuv10Locs.hdrEnabled, this.hdrEnabled ? 1.0 : 0.0);
+      }
+    }
+
+    return prog;
+  }
+
+  private renderYuvIntoVrTexture(
+    gl: WebGL2RenderingContext,
+    frame: PlanarYuvFrame,
+  ): boolean {
+    if (!this.texture) return false;
+    const prog = this.uploadPlanarYuvFrame(gl, frame);
+    if (!prog) {
+      if (!frame.closed) this.notifyPlanarYuvUnsupported();
+      return false;
+    }
+    const w = frame.codedWidth;
+    const h = frame.codedHeight;
+    if (!this.vrYuvFbo) {
+      this.vrYuvFbo = gl.createFramebuffer();
+    }
+    if (!this.vrYuvFbo) {
+      this.notifyPlanarYuvUnsupported();
+      return false;
+    }
+    gl.activeTexture(gl.TEXTURE3);
+    gl.bindTexture(gl.TEXTURE_2D, this.texture);
+    const reallocated = this.vrYuvW !== w || this.vrYuvH !== h;
+    if (reallocated) {
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, w, h, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
+      this.vrYuvW = w;
+      this.vrYuvH = h;
+    }
+    gl.bindFramebuffer(gl.FRAMEBUFFER, this.vrYuvFbo);
+    gl.framebufferTexture2D(
+      gl.FRAMEBUFFER,
+      gl.COLOR_ATTACHMENT0,
+      gl.TEXTURE_2D,
+      this.texture,
+      0,
+    );
+    if (
+      reallocated &&
+      gl.checkFramebufferStatus(gl.FRAMEBUFFER) !== gl.FRAMEBUFFER_COMPLETE
+    ) {
+      gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+      this.vrYuvW = 0;
+      this.vrYuvH = 0;
+      this.notifyPlanarYuvUnsupported();
+      return false;
+    }
+    gl.viewport(0, 0, w, h);
+    gl.useProgram(prog);
+    this.setRoundUniformOff(prog);
+    // Flip Y while rendering into the FBO so row 0 stays at top in texture coords.
+    let cropLoc = this.cropLocs.get(prog);
+    if (cropLoc === undefined) {
+      cropLoc = gl.getUniformLocation(prog, "u_crop");
+      this.cropLocs.set(prog, cropLoc);
+    }
+    if (cropLoc) gl.uniform4f(cropLoc, 0, 1, 1, 0);
+    gl.bindVertexArray(this.vao);
+    gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    gl.activeTexture(gl.TEXTURE0);
+    gl.bindTexture(gl.TEXTURE_2D, this.texture);
+    return true;
+  }
+
   /**
    * Upload a decoded VideoFrame into the currently-bound 2D texture. Tries
    * RGBA16F for high bit-depth content and falls back to RGBA8 on GL error or
@@ -3624,6 +4161,10 @@ export class CanvasRenderer {
     gl: WebGL2RenderingContext,
     frame: RenderSource,
   ): void {
+    if (isPlanarYuvFrame(frame)) return;
+    // Direct RGBA upload overwrites this.texture's size/internalFormat.
+    this.vrYuvW = 0;
+    this.vrYuvH = 0;
     try {
       if (this.isHighBitDepth) {
         gl.texImage2D(
@@ -3697,9 +4238,15 @@ export class CanvasRenderer {
       if (this.vr360Enabled) {
         if (!this.vrProgram) this.initVRProgram();
         if (this.vrProgram && this.vrLocs) {
-          gl.activeTexture(gl.TEXTURE0);
-          gl.bindTexture(gl.TEXTURE_2D, this.texture);
-          this.uploadFrameTexture(gl, frame);
+          if (isPlanarYuvFrame(frame)) {
+            if (!this.renderYuvIntoVrTexture(gl, frame)) {
+              return;
+            }
+          } else {
+            gl.activeTexture(gl.TEXTURE0);
+            gl.bindTexture(gl.TEXTURE_2D, this.texture);
+            this.uploadFrameTexture(gl, frame);
+          }
           this.drawVRFrame(gl, frame);
           this.sampleAdaptiveDpr(paintStart);
           return;
@@ -3803,6 +4350,18 @@ export class CanvasRenderer {
       const x = (this.width - scaledWidth) / 2;
       const y = (this.height - scaledHeight) / 2;
 
+      // Upload planar YUV before clearing so a shader/texture failure leaves
+      // the previous frame intact and triggers the RGBA fallback.
+      let activeProgram: WebGLProgram = this.program;
+      if (isPlanarYuvFrame(frame)) {
+        const yuvProg = this.uploadPlanarYuvFrame(gl, frame);
+        if (!yuvProg) {
+          if (!frame.closed) this.notifyPlanarYuvUnsupported();
+          return;
+        }
+        activeProgram = yuvProg;
+      }
+
       // GL Draw steps:
       gl.viewport(0, 0, this.width, this.height);
       // Smooth letterbox color transition (lerp toward target every frame for ~60fps smooth)
@@ -3847,38 +4406,40 @@ export class CanvasRenderer {
       const viewportY = this.height - (y + scaledHeight);
       gl.viewport(x, viewportY, scaledWidth, scaledHeight);
 
-      // Bind texture
-      gl.activeTexture(gl.TEXTURE0);
-      gl.bindTexture(gl.TEXTURE_2D, this.texture);
+      // Bind texture & upload frame for non-planar sources
+      if (!isPlanarYuvFrame(frame)) {
+        gl.activeTexture(gl.TEXTURE0);
+        gl.bindTexture(gl.TEXTURE_2D, this.texture);
 
-      // Log frame format once to diagnose high bit-depth rendering issues
-      if (
-        this.isHighBitDepth &&
-        !this._loggedFrameFormat &&
-        !isVideoElementSource(frame)
-      ) {
-        this._loggedFrameFormat = true;
-        Logger.info(TAG, `VideoFrame format: ${frame.format}, ${frame.codedWidth}x${frame.codedHeight}, colorSpace: ${JSON.stringify(frame.colorSpace)}`);
+        // Log frame format once to diagnose high bit-depth rendering issues
+        if (
+          this.isHighBitDepth &&
+          !this._loggedFrameFormat &&
+          !isVideoElementSource(frame)
+        ) {
+          this._loggedFrameFormat = true;
+          Logger.info(TAG, `VideoFrame format: ${frame.format}, ${frame.codedWidth}x${frame.codedHeight}, colorSpace: ${JSON.stringify(frame.colorSpace)}`);
 
-        // Diagnostic: check if VideoFrame actually has pixel data by drawing to 2D canvas
-        try {
-          const testCanvas = new OffscreenCanvas(16, 16);
-          const ctx2d = testCanvas.getContext("2d")!;
-          ctx2d.drawImage(frame, 0, 0, 16, 16);
-          const pixels = ctx2d.getImageData(0, 0, 4, 4).data;
-          const nonZero = pixels.some((v: number) => v > 0);
-          Logger.info(TAG, `VideoFrame pixel test: ${nonZero ? "HAS DATA" : "ALL BLACK"} (sample: R=${pixels[0]} G=${pixels[1]} B=${pixels[2]} A=${pixels[3]})`);
-        } catch (e) {
-          Logger.warn(TAG, `VideoFrame pixel test failed:`, e);
+          // Diagnostic: check if VideoFrame actually has pixel data by drawing to 2D canvas
+          try {
+            const testCanvas = new OffscreenCanvas(16, 16);
+            const ctx2d = testCanvas.getContext("2d")!;
+            ctx2d.drawImage(frame, 0, 0, 16, 16);
+            const pixels = ctx2d.getImageData(0, 0, 4, 4).data;
+            const nonZero = pixels.some((v: number) => v > 0);
+            Logger.info(TAG, `VideoFrame pixel test: ${nonZero ? "HAS DATA" : "ALL BLACK"} (sample: R=${pixels[0]} G=${pixels[1]} B=${pixels[2]} A=${pixels[3]})`);
+          } catch (e) {
+            Logger.warn(TAG, `VideoFrame pixel test failed:`, e);
+          }
         }
+
+        // Upload frame — try RGBA16F for high bit-depth, fallback to RGBA8
+        this.uploadFrameTexture(gl, frame);
       }
 
-      // Upload frame — try RGBA16F for high bit-depth, fallback to RGBA8
-      this.uploadFrameTexture(gl, frame);
-
-      gl.useProgram(this.program);
-      this.applyRoundUniform(this.program);
-      this.applyCropUniform(this.program);
+      gl.useProgram(activeProgram);
+      this.applyRoundUniform(activeProgram);
+      this.applyCropUniform(activeProgram);
       gl.bindVertexArray(this.vao);
       gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
 
@@ -3886,7 +4447,7 @@ export class CanvasRenderer {
       // can read average color cheaply. Only the extra draw runs here; the
       // sync readback is deferred until MoviElement asks via readAmbientPixels().
       if (this.ambientEnabled) {
-        this._renderAmbientThumbnail();
+        this._renderAmbientThumbnail(activeProgram);
         // Reads the mirror that was just written. Rate-limited inside, and a
         // no-op unless the host asked for bar cropping.
         this.detectBars(performance.now());
@@ -3992,8 +4553,8 @@ export class CanvasRenderer {
     return this.ambientPixels;
   }
 
-  private _renderAmbientThumbnail(): void {
-    if (!this.gl || !this.program || !this.texture || !this.ambientFbo) return;
+  private _renderAmbientThumbnail(activeProgram: WebGLProgram): void {
+    if (!this.gl || !this.ambientFbo) return;
     const gl = this.gl;
     const size = CanvasRenderer.AMBIENT_SIZE;
 
@@ -4007,17 +4568,17 @@ export class CanvasRenderer {
     // canvas's pixels, and this draws the same quad into a 16x16 buffer — every
     // fragment would fall outside the rounded rect and the ambient sample would
     // come back empty. Restored right after.
-    this.setRoundUniformOff();
+    this.setRoundUniformOff(activeProgram);
     // …and no crop either. This mirror is what bar detection reads, and a
     // cropped mirror would show it a frame with the bars already gone: it could
     // never tell that the crop had become wrong, and never widen back.
-    this.applyCropUniform(this.program, true);
+    this.applyCropUniform(activeProgram, true);
     gl.clearColor(0, 0, 0, 1);
     gl.clear(gl.COLOR_BUFFER_BIT);
     gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);
-    this.applyRoundUniform(this.program);
-    this.applyCropUniform(this.program);
+    this.applyRoundUniform(activeProgram);
+    this.applyCropUniform(activeProgram);
     // Restore main viewport for any subsequent GL work this tick.
     gl.viewport(0, 0, this.width, this.height);
   }
@@ -5916,10 +6477,14 @@ export class CanvasRenderer {
 
   /** Turn the corner cut off for a pass that draws somewhere else (see the
    *  ambient thumbnail). */
-  private setRoundUniformOff(): void {
+  private setRoundUniformOff(program: WebGLProgram | null = this.program): void {
     const gl = this.gl;
-    if (!gl || !this.program) return;
-    const loc = this.roundLocs.get(this.program);
+    if (!gl || !program) return;
+    let loc = this.roundLocs.get(program);
+    if (loc === undefined) {
+      loc = gl.getUniformLocation(program, "u_round");
+      this.roundLocs.set(program, loc);
+    }
     if (loc) gl.uniform3f(loc, 0, 0, 0);
   }
 
@@ -5994,8 +6559,8 @@ export class CanvasRenderer {
    * was already behind the queue and the caller should fall back to a hard
    * switch rather than leave a gap.
    */
-  spliceQueue(fromPtsMicros: number, frames: VideoFrame[]): number {
-    const kept: VideoFrame[] = [];
+  spliceQueue(fromPtsMicros: number, frames: DecodedVideoFrame[]): number {
+    const kept: DecodedVideoFrame[] = [];
     for (const frame of this.frameQueue) {
       if (frame.timestamp >= fromPtsMicros) frame.close();
       else kept.push(frame);
@@ -6091,7 +6656,30 @@ export class CanvasRenderer {
     this.clear();
     if (this.gl) {
       if (this.texture) this.gl.deleteTexture(this.texture);
+      if (this.yuvTextures) {
+        for (const tex of this.yuvTextures) this.gl.deleteTexture(tex);
+        this.yuvTextures = null;
+      }
+      if (this.vrYuvFbo) {
+        this.gl.deleteFramebuffer(this.vrYuvFbo);
+        this.vrYuvFbo = null;
+      }
+      this.vrYuvW = 0;
+      this.vrYuvH = 0;
+      this.yuvTexW = 0;
+      this.yuvTexH = 0;
+      this.yuvTexUvW = 0;
+      this.yuvTexUvH = 0;
+      this.yuvTexFmt = null;
       if (this.program) this.gl.deleteProgram(this.program);
+      if (this.yuv8Program) {
+        this.gl.deleteProgram(this.yuv8Program);
+        this.yuv8Program = null;
+      }
+      if (this.yuv10Program) {
+        this.gl.deleteProgram(this.yuv10Program);
+        this.yuv10Program = null;
+      }
       if (this.vrProgram) this.gl.deleteProgram(this.vrProgram);
       // Hand the GPU context back explicitly — but ONLY when the canvas is on
       // its way out with us. Dropping the reference alone just queues it for

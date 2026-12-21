@@ -138,6 +138,32 @@ function compiledWasmModule(url: string): Promise<WebAssembly.Module> {
   return promise;
 }
 
+/** Return the resolved external `movi.wasm` URL (slim build), if known. */
+export function getResolvedWasmUrl(): string | null {
+  return wasmUrlOverride ?? resolvedWasmUrl;
+}
+
+/**
+ * Return the shared compiled `WebAssembly.Module` for transfer to dedicated
+ * decode workers without re-fetching or re-compiling the WASM binary.
+ */
+export async function getSharedCompiledWasmModule(): Promise<WebAssembly.Module | null> {
+  if (compiledWasmPromise) {
+    try {
+      return await compiledWasmPromise;
+    } catch {
+      return null;
+    }
+  }
+  const url = wasmUrlOverride ?? resolvedWasmUrl;
+  if (!url) return null;
+  try {
+    return await compiledWasmModule(url);
+  } catch {
+    return null;
+  }
+}
+
 /**
  * Build the `instantiateWasm` hook that hands Emscripten an instance of the
  * shared compiled module, or `undefined` when there is nothing to share yet —
