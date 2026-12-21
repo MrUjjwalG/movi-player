@@ -439,6 +439,12 @@ export class CanvasRenderer {
   private subtitleOverlay: HTMLElement | null = null;
   // See setHostSubtitleOwned().
   private _hostSubtitleOwned = false;
+  // Cached CSS rect of the canvas for renderSubtitles() so the 60fps loop does
+  // not trigger getBoundingClientRect() layout flushes on every active-cue tick.
+  private _subtitleCanvasRect: { width: number; height: number } | null = null;
+  private _subtitleCanvasResizeObserver: ResizeObserver | null = null;
+  private _lastSubtitleOverlayLayoutSig: string = "";
+  private _subtitleOverlayVisible: boolean | null = null;
   /** The subtitle overlay element — absolutely positioned over the visible video
    *  (letterbox-aware). Handed to a host SubtitleRenderer as a mount point. */
   getSubtitleOverlay(): HTMLElement | null {
@@ -486,6 +492,7 @@ export class CanvasRenderer {
     // Store subtitle overlay element if provided
     if (subtitleOverlay) {
       this.subtitleOverlay = subtitleOverlay;
+      this.observeSubtitleCanvasRect();
     }
 
     Logger.debug(TAG, "Created");
@@ -2680,6 +2687,8 @@ export class CanvasRenderer {
 
       // Update overlay dimensions
       if (this.subtitleOverlay) {
+        this._subtitleCanvasRect = { width, height };
+        this._lastSubtitleOverlayLayoutSig = "";
         // The overlay lives in the video's own (pre-rotation) coordinate space
         // and is then rotated to match the video, so captions ride the video's
         // bottom edge and turn with it. For 90°/270° the box is swapped (H×W)
@@ -4022,11 +4031,39 @@ export class CanvasRenderer {
     gl.viewport(0, 0, this.width, this.height);
   }
 
+  private observeSubtitleCanvasRect(): void {
+    if (this._subtitleCanvasResizeObserver) return;
+    if (
+      typeof HTMLCanvasElement === "undefined" ||
+      typeof ResizeObserver === "undefined" ||
+      !(this.canvas instanceof HTMLCanvasElement)
+    ) {
+      return;
+    }
+    this._subtitleCanvasResizeObserver = new ResizeObserver((entries) => {
+      const entry = entries[entries.length - 1];
+      if (!entry) return;
+      const { width, height } = entry.contentRect;
+      this._subtitleCanvasRect = { width, height };
+      this._lastSubtitleOverlayLayoutSig = "";
+    });
+    this._subtitleCanvasResizeObserver.observe(this.canvas);
+  }
+
   /**
    * Set subtitle overlay element (HTML element for better performance)
    */
   setSubtitleOverlay(overlay: HTMLElement | null): void {
     this.subtitleOverlay = overlay;
+    this._lastSubtitleOverlayLayoutSig = "";
+    this._subtitleOverlayVisible = null;
+    if (overlay) {
+      this.observeSubtitleCanvasRect();
+    } else if (this._subtitleCanvasResizeObserver) {
+      this._subtitleCanvasResizeObserver.disconnect();
+      this._subtitleCanvasResizeObserver = null;
+      this._subtitleCanvasRect = null;
+    }
     Logger.debug(TAG, `Subtitle overlay ${overlay ? "set" : "cleared"}`);
   }
 
@@ -4050,6 +4087,8 @@ export class CanvasRenderer {
     this._lastRenderedSubtitleKey = "";
     this._lastRenderedSubtitlePlain = "";
     this._lastSubtitleLineCount = 0;
+    this._lastSubtitleOverlayLayoutSig = "";
+    this._subtitleOverlayVisible = owned ? true : false;
     if (this.subtitleOverlay) {
       // Either way the other side's content must go: the internal path's last
       // line before a host takes over, or the host's leftovers when it leaves.
@@ -4066,10 +4105,19 @@ export class CanvasRenderer {
     if (!overlay) return;
     const canvasEl =
       this.canvas instanceof HTMLCanvasElement ? this.canvas : null;
-    const rect = canvasEl?.getBoundingClientRect();
-    const w = rect?.width || this.width;
-    const h = rect?.height || this.height;
+    if (!this._subtitleCanvasRect && canvasEl) {
+      const r = canvasEl.getBoundingClientRect();
+      if (r.width > 0 && r.height > 0) {
+        this._subtitleCanvasRect = { width: r.width, height: r.height };
+      }
+    }
+    const w = this._subtitleCanvasRect?.width || this.width;
+    const h = this._subtitleCanvasRect?.height || this.height;
     const rot = (((this.rotation ?? 0) % 360) + 360) % 360;
+    const sig = `host|${w}|${h}|${rot}`;
+    if (this._lastSubtitleOverlayLayoutSig === sig) return;
+    this._lastSubtitleOverlayLayoutSig = sig;
+    this._subtitleOverlayVisible = true;
     const swapped = rot === 90 || rot === 270;
     const ovW = swapped ? h : w;
     const ovH = swapped ? w : h;
@@ -4477,6 +4525,8 @@ export class CanvasRenderer {
 
       const ovW = swappedImg ? canvasHeight : canvasWidth;
       const ovH = swappedImg ? canvasWidth : canvasHeight;
+      this._lastSubtitleOverlayLayoutSig = "";
+      this._subtitleOverlayVisible = true;
       this.subtitleOverlay.style.position = "absolute";
       this.subtitleOverlay.style.right = "auto";
       this.subtitleOverlay.style.bottom = "auto";
@@ -4739,6 +4789,7 @@ export class CanvasRenderer {
       h,
       this.subtitleBottomPadding(h),
     )}px`;
+    this._lastSubtitleOverlayLayoutSig = "";
     if (this.activeSubtitleCue) this.scheduleSubtitleRerender();
   }
 
@@ -4906,7 +4957,11 @@ export class CanvasRenderer {
           this._lastRenderedSubtitlePlain = "";
           this._lastSubtitleLineCount = 0;
         }
-        this.subtitleOverlay.style.display = "none";
+        if (this._subtitleOverlayVisible !== false) {
+          this.subtitleOverlay.style.display = "none";
+          this._subtitleOverlayVisible = false;
+          this._lastSubtitleOverlayLayoutSig = "";
+        }
       }
       return;
     }
@@ -4929,8 +4984,17 @@ export class CanvasRenderer {
     // Text subtitles: Use HTML overlay if available
     if (this.subtitleOverlay) {
       if (!cue.text) {
-        this.subtitleOverlay.textContent = "";
-        this.subtitleOverlay.style.display = "none";
+        if (this._lastRenderedSubtitleKey !== "") {
+          this.subtitleOverlay.textContent = "";
+          this._lastRenderedSubtitleKey = "";
+          this._lastRenderedSubtitlePlain = "";
+          this._lastSubtitleLineCount = 0;
+        }
+        if (this._subtitleOverlayVisible !== false) {
+          this.subtitleOverlay.style.display = "none";
+          this._subtitleOverlayVisible = false;
+          this._lastSubtitleOverlayLayoutSig = "";
+        }
         return;
       }
 
@@ -4939,9 +5003,18 @@ export class CanvasRenderer {
       // larger than the rendered area, and pinning the overlay to buffer
       // pixels parks the subtitle thousands of pixels below the viewport
       // (where the host's overflow:hidden swallows it).
+      // Use the ResizeObserver-cached rect so ~60fps ticks avoid forcing a
+      // synchronous layout read on every active cue.
       const canvasEl =
         this.canvas instanceof HTMLCanvasElement ? this.canvas : null;
-      const rect = canvasEl?.getBoundingClientRect();
+      let rect = this._subtitleCanvasRect;
+      if (!rect && canvasEl) {
+        const measured = canvasEl.getBoundingClientRect();
+        if (measured.width > 0 && measured.height > 0) {
+          rect = { width: measured.width, height: measured.height };
+          this._subtitleCanvasRect = rect;
+        }
+      }
       const overlayW = rect?.width || displayWidth;
       const overlayH = rect?.height || displayHeight;
       // Rotate the caption overlay to ride the video: swap to the video's own
@@ -4955,36 +5028,43 @@ export class CanvasRenderer {
       const ovTxtH = swappedTxt ? overlayW : overlayH;
       const bottomPadding =
         this.subtitleBottomPadding(ovTxtH);
-
-      this.subtitleOverlay.style.position = "absolute";
-      this.subtitleOverlay.style.right = "auto";
-      this.subtitleOverlay.style.bottom = "auto";
-      this.subtitleOverlay.style.width = `${ovTxtW}px`;
-      this.subtitleOverlay.style.height = `${ovTxtH}px`;
-      this.subtitleOverlay.style.left = `${(overlayW - ovTxtW) / 2}px`;
-      this.subtitleOverlay.style.top = `${(overlayH - ovTxtH) / 2}px`;
-      this.subtitleOverlay.style.margin = "0";
-      this.subtitleOverlay.style.padding = "0";
       const effectivePad = this.subtitleEffectiveBottomPadding(
         ovTxtH,
         bottomPadding,
       );
-      this.subtitleOverlay.style.paddingBottom = `${effectivePad}px`;
-      this.subtitleOverlay.style.transformOrigin = "center center";
-      this.subtitleOverlay.style.transform = rotTxt ? `rotate(${rotTxt}deg)` : "none";
-      this.subtitleOverlay.style.boxSizing = "border-box";
-      this.subtitleOverlay.style.display = "flex";
-      this.subtitleOverlay.style.flexDirection = "column";
-      this.subtitleOverlay.style.justifyContent = "flex-end";
-      // Block stays horizontally centred in the player; text inside the
-      // line block flows left → right so the karaoke type-out reads
-      // naturally. Existing words don't re-animate (see word-static
-      // class) so the gentle re-center as a new word appends is barely
-      // perceptible.
-      this.subtitleOverlay.style.alignItems = "center";
-      this.subtitleOverlay.style.textAlign = "left";
-      this.subtitleOverlay.style.pointerEvents = "none";
-      // zIndex controlled by CSS (.movi-subtitle-overlay)
+      const layoutSig = `${overlayW}|${overlayH}|${ovTxtW}|${ovTxtH}|${rotTxt}|${effectivePad}`;
+      if (
+        layoutSig !== this._lastSubtitleOverlayLayoutSig ||
+        this._subtitleOverlayVisible !== true
+      ) {
+        this._lastSubtitleOverlayLayoutSig = layoutSig;
+        this._subtitleOverlayVisible = true;
+        this.subtitleOverlay.style.position = "absolute";
+        this.subtitleOverlay.style.right = "auto";
+        this.subtitleOverlay.style.bottom = "auto";
+        this.subtitleOverlay.style.width = `${ovTxtW}px`;
+        this.subtitleOverlay.style.height = `${ovTxtH}px`;
+        this.subtitleOverlay.style.left = `${(overlayW - ovTxtW) / 2}px`;
+        this.subtitleOverlay.style.top = `${(overlayH - ovTxtH) / 2}px`;
+        this.subtitleOverlay.style.margin = "0";
+        this.subtitleOverlay.style.padding = "0";
+        this.subtitleOverlay.style.paddingBottom = `${effectivePad}px`;
+        this.subtitleOverlay.style.transformOrigin = "center center";
+        this.subtitleOverlay.style.transform = rotTxt ? `rotate(${rotTxt}deg)` : "none";
+        this.subtitleOverlay.style.boxSizing = "border-box";
+        this.subtitleOverlay.style.display = "flex";
+        this.subtitleOverlay.style.flexDirection = "column";
+        this.subtitleOverlay.style.justifyContent = "flex-end";
+        // Block stays horizontally centred in the player; text inside the
+        // line block flows left → right so the karaoke type-out reads
+        // naturally. Existing words don't re-animate (see word-static
+        // class) so the gentle re-center as a new word appends is barely
+        // perceptible.
+        this.subtitleOverlay.style.alignItems = "center";
+        this.subtitleOverlay.style.textAlign = "left";
+        this.subtitleOverlay.style.pointerEvents = "none";
+        // zIndex controlled by CSS (.movi-subtitle-overlay)
+      }
 
       // Skip re-rendering if the same cue text is already on screen — the
       // presentation loop calls renderSubtitles() ~60×/sec, and overwriting
@@ -6071,6 +6151,13 @@ export class CanvasRenderer {
    */
   destroy(): void {
     this.stopPresentationLoop();
+    if (this._subtitleCanvasResizeObserver) {
+      this._subtitleCanvasResizeObserver.disconnect();
+      this._subtitleCanvasResizeObserver = null;
+    }
+    this._subtitleCanvasRect = null;
+    this._lastSubtitleOverlayLayoutSig = "";
+    this._subtitleOverlayVisible = null;
     if (this.vrAnimRaf !== null) {
       cancelAnimationFrame(this.vrAnimRaf);
       this.vrAnimRaf = null;
