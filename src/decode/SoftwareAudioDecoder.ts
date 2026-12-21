@@ -1,6 +1,7 @@
 import { WasmBindings } from "../wasm/bindings";
 import { AudioTrack } from "../types";
 import { Logger } from "../utils/Logger";
+import { SwDecodeWorkerClient } from "./SwDecodeWorkerClient";
 
 const TAG = "SoftwareAudioDecoder";
 
@@ -58,6 +59,7 @@ export class SoftwareAudioDecoder {
     this.maxConsecutiveFailures = on
       ? 1
       : SoftwareAudioDecoder.MAX_CONSECUTIVE_FAILURES;
+    this.workerClient?.post({ type: "setFailFast", failFast: on });
   }
 
   // TrueHD/MLP and DTS decode to tiny frames — one access unit per packet, e.g.
@@ -74,6 +76,9 @@ export class SoftwareAudioDecoder {
   private splitTarget = 0; // samples; derived from the frame sample rate
   private pending: PCMFrame[] = [];
   private pendingSamples = 0;
+  private workerClient: SwDecodeWorkerClient | null = null;
+  private generation = 0;
+  private configToken = 0;
 
   constructor(bindings: WasmBindings) {
     this.bindings = bindings;
@@ -81,6 +86,10 @@ export class SoftwareAudioDecoder {
 
   setDownmix(downmix: boolean): void {
     this._downmix = downmix;
+    if (this.workerClient) {
+      this.workerClient.post({ type: "setDownmix", downmix });
+      return;
+    }
     if (this.isConfigured) {
       this.bindings.enableAudioDownmix(downmix);
     }
@@ -112,9 +121,80 @@ export class SoftwareAudioDecoder {
   }
 
   async configure(track: AudioTrack): Promise<boolean> {
+    const token = ++this.configToken;
+    this.destroyWorker();
     this.trackIndex = track.id;
+    this.generation++;
+    this.consecutiveFailures = 0;
+    this.isBroken = false;
+    this.pending = [];
+    this.pendingSamples = 0;
 
-    // Enable decoder in WASM
+    // Prefer a dedicated decode worker so SW audio decode stays off the main
+    // thread without requiring COOP/COEP.
+    const streamInfo = this.bindings.getStreamInfo(this.trackIndex);
+    if (streamInfo && streamInfo.codecId > 0) {
+      const client = await SwDecodeWorkerClient.create();
+      if (token !== this.configToken) {
+        client?.terminate();
+        return false;
+      }
+      if (client) {
+        client.onMessage = (msg) => {
+          if (msg.type === "audioPCM") {
+            if (msg.gen !== this.generation || !this.isConfigured || !this.onData) {
+              return;
+            }
+            const planes = msg.planes.map((b) => new Float32Array(b));
+            this.enqueueFrame({
+              planes,
+              numberOfFrames: msg.numberOfFrames,
+              numberOfChannels: msg.numberOfChannels,
+              sampleRate: msg.sampleRate,
+              timestamp: msg.timestamp,
+            });
+          } else if (msg.type === "audioBroken") {
+            if (msg.gen === this.generation && !this.isBroken) {
+              this.isBroken = true;
+              Logger.error(
+                TAG,
+                `Audio worker disabled after consecutive failures (last: ${msg.code}).`,
+              );
+              this.onBroken?.();
+            }
+          } else if (msg.type === "error") {
+            Logger.warn(TAG, `SW audio worker error: ${msg.message}`);
+          }
+        };
+
+        const extradata = this.bindings.getExtradata(this.trackIndex);
+        const ok = await client.openAudio({
+          gen: this.generation,
+          codecId: streamInfo.codecId,
+          sampleRate: streamInfo.sampleRate || track.sampleRate,
+          channels: streamInfo.channels || track.channels,
+          extradata,
+          downmix: this._downmix,
+          failFast: this.maxConsecutiveFailures === 1,
+        });
+        if (token !== this.configToken) {
+          client.terminate();
+          return false;
+        }
+        if (ok) {
+          this.workerClient = client;
+          this.isConfigured = true;
+          Logger.info(
+            TAG,
+            `Configured off-thread SW audio worker for stream ${this.trackIndex}`,
+          );
+          return true;
+        }
+        client.terminate();
+      }
+    }
+
+    // Enable decoder in WASM (main-thread fallback)
     const ret = this.bindings.enableDecoder(this.trackIndex);
     if (ret < 0) {
       Logger.error(
@@ -145,7 +225,10 @@ export class SoftwareAudioDecoder {
     // AVERROR_INVALIDDATA) until the next major-sync arrives — an audible buzz
     // on replay and after every seek. Also clear the failure circuit-breaker so
     // a fresh run isn't muted by pre-seek failures.
-    if (this.isConfigured) {
+    this.generation++;
+    if (this.workerClient) {
+      this.workerClient.post({ type: "flush", gen: this.generation });
+    } else if (this.isConfigured) {
       this.bindings.flushDecoder(this.trackIndex);
     }
     this.consecutiveFailures = 0;
@@ -155,19 +238,34 @@ export class SoftwareAudioDecoder {
   }
 
   reset(): void {
+    this.generation++;
     this.consecutiveFailures = 0;
     this.pending = [];
     this.pendingSamples = 0;
   }
 
   close(): void {
+    this.configToken++;
     this.isConfigured = false;
     this.pending = [];
     this.pendingSamples = 0;
+    this.destroyWorker();
+  }
+
+  private destroyWorker(): void {
+    if (this.workerClient) {
+      this.workerClient.terminate();
+      this.workerClient = null;
+    }
   }
 
   decode(data: Uint8Array, timestamp: number, keyframe: boolean): void {
     if (!this.isConfigured || this.isBroken) return;
+
+    if (this.workerClient) {
+      this.decodeBatch([{ data, pts: timestamp }]);
+      return;
+    }
 
     const ret = this.bindings.sendPacket(
       this.trackIndex,
@@ -220,6 +318,33 @@ export class SoftwareAudioDecoder {
    */
   decodeBatch(packets: { data: Uint8Array; pts: number }[]): number {
     if (!this.isConfigured || this.isBroken || packets.length === 0) return 0;
+
+    if (this.workerClient) {
+      let totalBytes = 0;
+      for (const p of packets) totalBytes += p.data.byteLength;
+      const blob = new Uint8Array(totalBytes);
+      const sizes = new Int32Array(packets.length);
+      const ptss = new Float64Array(packets.length);
+      let off = 0;
+      for (let i = 0; i < packets.length; i++) {
+        blob.set(packets[i].data, off);
+        sizes[i] = packets[i].data.byteLength;
+        ptss[i] = packets[i].pts;
+        off += packets[i].data.byteLength;
+      }
+      this.workerClient.post(
+        {
+          type: "decodeAudioBatch",
+          gen: this.generation,
+          blob: blob.buffer,
+          sizes: sizes.buffer,
+          ptss: ptss.buffer,
+          count: packets.length,
+        },
+        [blob.buffer, sizes.buffer, ptss.buffer],
+      );
+      return packets.length;
+    }
 
     const consumed = this.bindings.decodeAudioBatch(this.trackIndex, packets);
 
@@ -434,5 +559,9 @@ export class SoftwareAudioDecoder {
 
   get configured(): boolean {
     return this.isConfigured;
+  }
+
+  get usingWorker(): boolean {
+    return this.workerClient !== null;
   }
 }

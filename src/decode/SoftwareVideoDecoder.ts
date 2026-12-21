@@ -1,6 +1,7 @@
 import { WasmBindings } from "../wasm/bindings";
 import { VideoTrack } from "../types";
 import { Logger } from "../utils/Logger";
+import { SwDecodeWorkerClient } from "./SwDecodeWorkerClient";
 
 const TAG = "SoftwareVideoDecoder";
 
@@ -13,6 +14,10 @@ export class SoftwareVideoDecoder {
 
   private targetFps: number = 0;
   private lastProcessedTimestamp: number = -1;
+  private workerClient: SwDecodeWorkerClient | null = null;
+  private generation = 0;
+  private inFlightPackets = 0;
+  private configToken = 0;
 
   constructor(bindings: WasmBindings) {
     this.bindings = bindings;
@@ -27,13 +32,89 @@ export class SoftwareVideoDecoder {
   }
 
   async configure(track: VideoTrack, targetFps: number = 0): Promise<boolean> {
+    const token = ++this.configToken;
+    this.destroyWorker();
     this.trackIndex = track.id;
     this.targetFps = targetFps;
+    this.generation++;
+    this.inFlightPackets = 0;
 
     // Reset timestamp tracking on re-configure
     this.lastProcessedTimestamp = -1;
 
-    // Enable decoder in WASM
+    // Prefer a dedicated decode worker so SW video + sws_scale stay off the
+    // main thread without requiring COOP/COEP.
+    const streamInfo = this.bindings.getStreamInfo(this.trackIndex);
+    if (streamInfo && streamInfo.codecId > 0) {
+      const client = await SwDecodeWorkerClient.create();
+      if (token !== this.configToken) {
+        client?.terminate();
+        return false;
+      }
+      if (client) {
+        client.onMessage = (msg) => {
+          if (msg.type === "videoFrame") {
+            if (msg.gen !== this.generation || !this.isConfigured || !this.onFrame) {
+              msg.frame.close();
+              return;
+            }
+            this.onFrame(msg.frame);
+          } else if (msg.type === "videoRGBA") {
+            if (msg.gen !== this.generation || !this.isConfigured || !this.onFrame) {
+              return;
+            }
+            try {
+              const frame = new VideoFrame(new Uint8Array(msg.buffer), {
+                format: "RGBA",
+                codedWidth: msg.width,
+                codedHeight: msg.height,
+                timestamp: msg.timestamp,
+              });
+              this.onFrame(frame);
+            } catch (e) {
+              Logger.error(TAG, "Frame creation failed", e);
+              this.onError?.(e as Error);
+            }
+          } else if (msg.type === "videoDone") {
+            if (msg.gen === this.generation && this.inFlightPackets > 0) {
+              this.inFlightPackets--;
+            }
+          } else if (msg.type === "error") {
+            Logger.warn(TAG, `SW video worker error: ${msg.message}`);
+          }
+        };
+
+        const extradata = this.bindings.getExtradata(this.trackIndex);
+        const ok = await client.openVideo({
+          gen: this.generation,
+          codecId: streamInfo.codecId,
+          width: streamInfo.width,
+          height: streamInfo.height,
+          extradata,
+          targetFps: this.targetFps,
+          threadCount: 1,
+        });
+        if (token !== this.configToken) {
+          client.terminate();
+          return false;
+        }
+        if (ok) {
+          if (this.targetFps > 0 && this.targetFps < 10) {
+            client.post({ type: "setSkipFrame", skipVal: 1 });
+          }
+          this.workerClient = client;
+          this.isConfigured = true;
+          Logger.info(
+            TAG,
+            `Configured off-thread SW video worker for stream ${this.trackIndex} (TargetFPS: ${targetFps})`,
+          );
+          return true;
+        }
+        client.terminate();
+      }
+    }
+
+    // Enable decoder in WASM (main-thread fallback)
     const ret = this.bindings.enableDecoder(this.trackIndex);
     if (ret < 0) {
       Logger.error(
@@ -74,7 +155,11 @@ export class SoftwareVideoDecoder {
    */
   setNonRefSkip(enabled: boolean): void {
     if (!this.isConfigured || this.trackIndex < 0) return;
-    this.bindings.setSkipFrame(this.trackIndex, enabled ? 1 : 0); // 1 = AVDISCARD_NONREF
+    if (this.workerClient) {
+      this.workerClient.post({ type: "setSkipFrame", skipVal: enabled ? 1 : 0 });
+    } else {
+      this.bindings.setSkipFrame(this.trackIndex, enabled ? 1 : 0); // 1 = AVDISCARD_NONREF
+    }
     Logger.info(
       TAG,
       `Non-reference frame skipping ${enabled ? "enabled" : "disabled"} for stream ${this.trackIndex}`,
@@ -83,6 +168,18 @@ export class SoftwareVideoDecoder {
 
   async flush(): Promise<void> {
     this.packetQueue = [];
+    if (this.workerClient) {
+      // Drain queued packets and B-frames (WebCodecs flush semantics) before
+      // resetting the decoder, otherwise EOF flush discards in-flight frames.
+      const drainGen = this.generation;
+      await this.workerClient.drain(drainGen);
+      if (!this.isConfigured || this.generation !== drainGen) return;
+      this.inFlightPackets = 0;
+      this.lastProcessedTimestamp = -1;
+      return;
+    }
+    this.generation++;
+    this.inFlightPackets = 0;
     if (this.isConfigured && this.trackIndex >= 0) {
       this.bindings.flushDecoder(this.trackIndex);
     }
@@ -90,14 +187,29 @@ export class SoftwareVideoDecoder {
 
   reset(): void {
     this.packetQueue = [];
-    if (this.isConfigured && this.trackIndex >= 0) {
+    this.generation++;
+    this.inFlightPackets = 0;
+    if (this.workerClient) {
+      this.workerClient.post({ type: "flush", gen: this.generation });
+    } else if (this.isConfigured && this.trackIndex >= 0) {
       this.bindings.flushDecoder(this.trackIndex);
     }
     this.lastProcessedTimestamp = -1;
   }
 
   close(): void {
+    this.configToken++;
     this.isConfigured = false;
+    this.packetQueue = [];
+    this.inFlightPackets = 0;
+    this.destroyWorker();
+  }
+
+  private destroyWorker(): void {
+    if (this.workerClient) {
+      this.workerClient.terminate();
+      this.workerClient = null;
+    }
   }
 
   private packetQueue: Array<{
@@ -110,6 +222,24 @@ export class SoftwareVideoDecoder {
 
   decode(data: Uint8Array, pts: number, dts: number, keyframe: boolean): void {
     if (!this.isConfigured) return;
+
+    if (this.workerClient) {
+      const copy = data.slice();
+      this.inFlightPackets++;
+      this.workerClient.post(
+        {
+          type: "decodeVideo",
+          gen: this.generation,
+          data: copy.buffer,
+          pts,
+          dts,
+          keyframe,
+          maxWidth: 1920,
+        },
+        [copy.buffer],
+      );
+      return;
+    }
 
     // Queue the packet for processing
     this.packetQueue.push({ data, pts, dts, keyframe });
@@ -257,6 +387,10 @@ export class SoftwareVideoDecoder {
   }
 
   get queueSize(): number {
-    return this.packetQueue.length;
+    return this.workerClient ? this.inFlightPackets : this.packetQueue.length;
+  }
+
+  get usingWorker(): boolean {
+    return this.workerClient !== null;
   }
 }
