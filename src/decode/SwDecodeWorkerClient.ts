@@ -15,11 +15,26 @@ import { Logger } from "../utils/Logger";
 
 const TAG = "SwDecodeWorkerClient";
 
+import type { PlanarYuvFormat } from "./PlanarYuvFrame";
+
 export type SwWorkerMessage =
   | { type: "inited"; id: number; ok: boolean }
   | { type: "opened"; id: number; ok: boolean; code: number }
   | { type: "drained"; id: number }
   | { type: "videoFrame"; gen: number; frame: VideoFrame }
+  | {
+      type: "videoYUV";
+      gen: number;
+      format: PlanarYuvFormat;
+      buffer: ArrayBuffer;
+      width: number;
+      height: number;
+      timestamp: number;
+      colorSpace: number;
+      colorRange: number;
+      colorPrimaries: number;
+      colorTransfer: number;
+    }
   | {
       type: "videoRGBA";
       gen: number;
@@ -129,6 +144,7 @@ export class SwDecodeWorkerClient {
     extradata?: Uint8Array | null;
     targetFps: number;
     threadCount?: number;
+    preferYuv?: boolean;
   }): Promise<boolean> {
     if (this.terminated) return false;
     const id = this.nextId++;
@@ -145,6 +161,7 @@ export class SwDecodeWorkerClient {
         extradata: extraCopy,
         targetFps: opts.targetFps,
         threadCount: opts.threadCount ?? 1,
+        preferYuv: opts.preferYuv ?? true,
       },
       id,
       transfer,

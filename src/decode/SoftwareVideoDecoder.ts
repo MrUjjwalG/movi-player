@@ -2,12 +2,13 @@ import { WasmBindings } from "../wasm/bindings";
 import { VideoTrack } from "../types";
 import { Logger } from "../utils/Logger";
 import { SwDecodeWorkerClient } from "./SwDecodeWorkerClient";
+import { PlanarYuvFrame, type DecodedVideoFrame } from "./PlanarYuvFrame";
 
 const TAG = "SoftwareVideoDecoder";
 
 export class SoftwareVideoDecoder {
   private bindings: WasmBindings;
-  private onFrame: ((frame: VideoFrame) => void) | null = null;
+  private onFrame: ((frame: DecodedVideoFrame) => void) | null = null;
   private onError: ((error: Error) => void) | null = null;
   private isConfigured = false;
   private trackIndex = -1;
@@ -18,12 +19,13 @@ export class SoftwareVideoDecoder {
   private generation = 0;
   private inFlightPackets = 0;
   private configToken = 0;
+  private preferYuv = true;
 
   constructor(bindings: WasmBindings) {
     this.bindings = bindings;
   }
 
-  setOnFrame(callback: (frame: VideoFrame) => void): void {
+  setOnFrame(callback: (frame: DecodedVideoFrame) => void): void {
     this.onFrame = callback;
   }
 
@@ -59,6 +61,48 @@ export class SoftwareVideoDecoder {
               return;
             }
             this.onFrame(msg.frame);
+          } else if (msg.type === "videoYUV") {
+            if (msg.gen !== this.generation || !this.isConfigured || !this.onFrame) {
+              return;
+            }
+            try {
+              const uvW = (msg.width + 1) >> 1;
+              const uvH = (msg.height + 1) >> 1;
+              const yLen = msg.width * msg.height;
+              const uvLen = uvW * uvH;
+              const yPlane =
+                msg.format === "yuv420p10le"
+                  ? new Uint16Array(msg.buffer, 0, yLen)
+                  : new Uint8Array(msg.buffer, 0, yLen);
+              const uPlane =
+                msg.format === "yuv420p10le"
+                  ? new Uint16Array(msg.buffer, yLen * 2, uvLen)
+                  : new Uint8Array(msg.buffer, yLen, uvLen);
+              const vPlane =
+                msg.format === "yuv420p10le"
+                  ? new Uint16Array(msg.buffer, (yLen + uvLen) * 2, uvLen)
+                  : new Uint8Array(msg.buffer, yLen + uvLen, uvLen);
+              this.onFrame(
+                new PlanarYuvFrame({
+                  format: msg.format,
+                  codedWidth: msg.width,
+                  codedHeight: msg.height,
+                  uvWidth: uvW,
+                  uvHeight: uvH,
+                  timestamp: msg.timestamp,
+                  colorSpace: msg.colorSpace,
+                  colorRange: msg.colorRange,
+                  colorPrimaries: msg.colorPrimaries,
+                  colorTransfer: msg.colorTransfer,
+                  yPlane,
+                  uPlane,
+                  vPlane,
+                }),
+              );
+            } catch (e) {
+              Logger.error(TAG, "PlanarYuvFrame creation failed", e);
+              this.onError?.(e as Error);
+            }
           } else if (msg.type === "videoRGBA") {
             if (msg.gen !== this.generation || !this.isConfigured || !this.onFrame) {
               return;
@@ -93,6 +137,7 @@ export class SoftwareVideoDecoder {
           extradata,
           targetFps: this.targetFps,
           threadCount: 1,
+          preferYuv: this.preferYuv,
         });
         if (token !== this.configToken) {
           client.terminate();
@@ -164,6 +209,15 @@ export class SoftwareVideoDecoder {
       TAG,
       `Non-reference frame skipping ${enabled ? "enabled" : "disabled"} for stream ${this.trackIndex}`,
     );
+  }
+
+  disablePlanarYuv(): void {
+    if (!this.preferYuv) return;
+    this.preferYuv = false;
+    if (this.workerClient) {
+      this.workerClient.post({ type: "setPreferYuv", preferYuv: false });
+    }
+    Logger.warn(TAG, "Disabled planar YUV output; falling back to RGBA frames");
   }
 
   async flush(): Promise<void> {

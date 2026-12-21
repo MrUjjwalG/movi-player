@@ -50,6 +50,16 @@ type SwWasmModule = {
     maxWidth: number,
     minPtsSec: number,
   ) => number;
+  _movi_sw_receive_video_frame?: (ctx: number, minPtsSec: number) => number;
+  _movi_sw_pack_video_yuv?: (ctx: number) => number;
+  _movi_sw_convert_current_rgba?: (ctx: number, maxWidth: number) => number;
+  _movi_sw_video_pix_fmt?: (ctx: number) => number;
+  _movi_sw_video_yuv_ptr?: (ctx: number) => number;
+  _movi_sw_video_yuv_size?: (ctx: number) => number;
+  _movi_sw_video_color_space?: (ctx: number) => number;
+  _movi_sw_video_color_range?: (ctx: number) => number;
+  _movi_sw_video_color_primaries?: (ctx: number) => number;
+  _movi_sw_video_color_trc?: (ctx: number) => number;
   _movi_sw_video_rgba_ptr: (ctx: number) => number;
   _movi_sw_video_rgba_size: (ctx: number) => number;
   _movi_sw_video_width: (ctx: number) => number;
@@ -80,6 +90,7 @@ let swCtx = 0;
 let currentGen = 0;
 let targetFps = 0;
 let lastVideoPtsUs = -1;
+let preferYuv = true;
 let audioFailures = 0;
 let audioFailFast = false;
 let audioBroken = false;
@@ -163,6 +174,47 @@ async function initModule(wasmModule?: WebAssembly.Module | null, wasmUrl?: stri
   return true;
 }
 
+function emitCurrentRgbaFrame(
+  gen: number,
+  ptsUs: number,
+  canUseVideoFrame: boolean,
+): void {
+  if (!mod || !swCtx) return;
+  const w = mod._movi_sw_video_width(swCtx);
+  const h = mod._movi_sw_video_height(swCtx);
+  const rgbaPtr = mod._movi_sw_video_rgba_ptr(swCtx);
+  const rgbaSize = mod._movi_sw_video_rgba_size(swCtx);
+  if (!rgbaPtr || rgbaSize <= 0 || w <= 0 || h <= 0) return;
+
+  const rgbaView = mod.HEAPU8.subarray(rgbaPtr, rgbaPtr + rgbaSize);
+  if (canUseVideoFrame) {
+    try {
+      const frame = new VideoFrame(rgbaView, {
+        format: "RGBA",
+        codedWidth: w,
+        codedHeight: h,
+        timestamp: ptsUs,
+      });
+      post({ type: "videoFrame", gen, frame }, [frame]);
+      return;
+    } catch {
+      // Fall through to transferable RGBA copy if worker VideoFrame fails.
+    }
+  }
+  const copy = rgbaView.slice();
+  post(
+    {
+      type: "videoRGBA",
+      gen,
+      buffer: copy.buffer,
+      width: w,
+      height: h,
+      timestamp: ptsUs,
+    },
+    [copy.buffer],
+  );
+}
+
 function drainReceivedVideoFrames(
   gen: number,
   fallbackPtsSec: number,
@@ -171,12 +223,78 @@ function drainReceivedVideoFrames(
   if (!mod || !swCtx) return;
   const canUseVideoFrame = typeof VideoFrame !== "undefined";
   const cap = maxWidth > 0 ? maxWidth : 1920;
+  const useYuvApi =
+    preferYuv &&
+    typeof mod._movi_sw_receive_video_frame === "function" &&
+    typeof mod._movi_sw_pack_video_yuv === "function" &&
+    typeof mod._movi_sw_convert_current_rgba === "function" &&
+    typeof mod._movi_sw_video_pix_fmt === "function" &&
+    typeof mod._movi_sw_video_yuv_ptr === "function";
 
   while (gen === currentGen) {
     let minPtsSec = -1;
     if (fallbackPtsSec >= 0 && targetFps > 0 && lastVideoPtsUs >= 0) {
       const intervalUs = 1_000_000 / targetFps;
       minPtsSec = (lastVideoPtsUs + intervalUs * 0.9) / 1_000_000;
+    }
+
+    if (useYuvApi) {
+      const ret = mod._movi_sw_receive_video_frame!(swCtx, minPtsSec);
+      if (ret === 2) {
+        // Decoded but intentionally skipped before YUV pack / sws_scale.
+        continue;
+      }
+      if (ret !== 0) break;
+
+      const ptsSec = mod._movi_sw_video_pts_sec(swCtx);
+      const ptsUs =
+        ptsSec >= 0
+          ? ptsSec * 1_000_000
+          : fallbackPtsSec >= 0
+            ? fallbackPtsSec * 1_000_000
+            : 0;
+      lastVideoPtsUs = ptsUs;
+
+      const pixFmt = mod._movi_sw_video_pix_fmt!(swCtx);
+      if (pixFmt === 1 || pixFmt === 2) {
+        const totalBytes = mod._movi_sw_pack_video_yuv!(swCtx);
+        if (totalBytes > 0) {
+          const yuvPtr = mod._movi_sw_video_yuv_ptr!(swCtx);
+          const w = mod._movi_sw_video_width(swCtx);
+          const h = mod._movi_sw_video_height(swCtx);
+          if (yuvPtr && w > 0 && h > 0) {
+            const colorSpace = mod._movi_sw_video_color_space?.(swCtx) ?? 0;
+            const colorRange = mod._movi_sw_video_color_range?.(swCtx) ?? 0;
+            const colorPrimaries = mod._movi_sw_video_color_primaries?.(swCtx) ?? 0;
+            const colorTransfer = mod._movi_sw_video_color_trc?.(swCtx) ?? 0;
+            // Re-read HEAPU8 after pack in case ALLOW_MEMORY_GROWTH moved memory.
+            const copy = mod.HEAPU8.slice(yuvPtr, yuvPtr + totalBytes);
+            post(
+              {
+                type: "videoYUV",
+                gen,
+                format: pixFmt === 2 ? "yuv420p10le" : "yuv420p",
+                buffer: copy.buffer,
+                width: w,
+                height: h,
+                timestamp: ptsUs,
+                colorSpace,
+                colorRange,
+                colorPrimaries,
+                colorTransfer,
+              },
+              [copy.buffer],
+            );
+            continue;
+          }
+        }
+      }
+
+      const convRet = mod._movi_sw_convert_current_rgba!(swCtx, cap);
+      if (convRet === 0) {
+        emitCurrentRgbaFrame(gen, ptsUs, canUseVideoFrame);
+      }
+      continue;
     }
 
     const ret = mod._movi_sw_receive_video_rgba(swCtx, cap, minPtsSec);
@@ -186,13 +304,7 @@ function drainReceivedVideoFrames(
     }
     if (ret !== 0) break;
 
-    const w = mod._movi_sw_video_width(swCtx);
-    const h = mod._movi_sw_video_height(swCtx);
-    const rgbaPtr = mod._movi_sw_video_rgba_ptr(swCtx);
-    const rgbaSize = mod._movi_sw_video_rgba_size(swCtx);
     const ptsSec = mod._movi_sw_video_pts_sec(swCtx);
-    if (!rgbaPtr || rgbaSize <= 0 || w <= 0 || h <= 0) continue;
-
     const ptsUs =
       ptsSec >= 0
         ? ptsSec * 1_000_000
@@ -200,34 +312,7 @@ function drainReceivedVideoFrames(
           ? fallbackPtsSec * 1_000_000
           : 0;
     lastVideoPtsUs = ptsUs;
-
-    const rgbaView = mod.HEAPU8.subarray(rgbaPtr, rgbaPtr + rgbaSize);
-    if (canUseVideoFrame) {
-      try {
-        const frame = new VideoFrame(rgbaView, {
-          format: "RGBA",
-          codedWidth: w,
-          codedHeight: h,
-          timestamp: ptsUs,
-        });
-        post({ type: "videoFrame", gen, frame }, [frame]);
-        continue;
-      } catch {
-        // Fall through to transferable RGBA copy if worker VideoFrame fails.
-      }
-    }
-    const copy = rgbaView.slice();
-    post(
-      {
-        type: "videoRGBA",
-        gen,
-        buffer: copy.buffer,
-        width: w,
-        height: h,
-        timestamp: ptsUs,
-      },
-      [copy.buffer],
-    );
+    emitCurrentRgbaFrame(gen, ptsUs, canUseVideoFrame);
   }
 }
 
@@ -370,6 +455,7 @@ ctxWorker.onmessage = async (ev: MessageEvent) => {
         currentGen = msg.gen ?? 0;
         targetFps = msg.targetFps ?? 0;
         lastVideoPtsUs = -1;
+        preferYuv = msg.preferYuv !== false;
         const extra = writeExtradata(msg.extradata);
         try {
           const ret = mod._movi_sw_open_video(
@@ -431,6 +517,10 @@ ctxWorker.onmessage = async (ev: MessageEvent) => {
       }
       case "setSkipFrame": {
         if (mod && swCtx) mod._movi_sw_set_skip_frame(swCtx, msg.skipVal | 0);
+        break;
+      }
+      case "setPreferYuv": {
+        preferYuv = !!msg.preferYuv;
         break;
       }
       case "drain": {

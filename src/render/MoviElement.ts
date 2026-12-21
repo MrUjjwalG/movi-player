@@ -45430,13 +45430,22 @@ export class MoviElement extends HTMLElement {
               // Either a decoded VideoFrame or, on the MSE paths, the <video>
               // element itself — both draw, each reports its size its own way.
               const isEl = frame instanceof HTMLVideoElement;
-              c.width = isEl ? frame.videoWidth : frame.displayWidth;
-              c.height = isEl ? frame.videoHeight : frame.displayHeight;
-              const ctx = c.getContext("2d");
-              if (ctx) {
-                ctx.drawImage(frame, 0, 0);
-                dataUrl = c.toDataURL("image/png");
-                Logger.info(TAG, "Snapshot: WebGL readback was blank, used decoded VideoFrame");
+              const isYuv =
+                typeof frame === "object" &&
+                frame !== null &&
+                (frame as { kind?: unknown }).kind === "planar-yuv";
+              if (isYuv) {
+                Logger.info(TAG, "Snapshot: skipping 2D fallback for planar YUV frame");
+              } else {
+                const drawable = frame as VideoFrame | HTMLVideoElement;
+                c.width = isEl ? frame.videoWidth : frame.displayWidth;
+                c.height = isEl ? frame.videoHeight : frame.displayHeight;
+                const ctx = c.getContext("2d");
+                if (ctx) {
+                  ctx.drawImage(drawable, 0, 0);
+                  dataUrl = c.toDataURL("image/png");
+                  Logger.info(TAG, "Snapshot: WebGL readback was blank, used decoded VideoFrame");
+                }
               }
             } catch (e) {
               Logger.warn(TAG, "VideoFrame snapshot fallback failed", e);
